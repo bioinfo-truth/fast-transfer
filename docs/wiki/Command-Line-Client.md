@@ -8,7 +8,7 @@
 
 ```sh
 python3 -I -B scripts/build-client.py
-./dist/fast-transfer demo
+./dist/fast-transfer tui --demo
 ./dist/fast-transfer doctor .
 ./dist/fast-transfer check examples/ncbi-ecoli-protein/manifest.json
 ```
@@ -18,6 +18,23 @@ python3 -I -B scripts/build-client.py
 - `demo` 仅用合成数据演示 R2 与百度两个阶段的已确认分片计数。
 - `doctor DIR` 检查本地 Python、TLS 信任库配置以及现有目录和系统盘的空间底线。证书目录可能按需加载。实际连接、整批空间和账号权限需要分别验证。
 - `check MANIFEST` 按[输入契约](https://github.com/bioinfo-truth/fast-transfer/wiki/MVP-Scope-and-Input)检查清单。输入通过后仍需审核来源与使用范围，服务端也会独立检查容量和策略。
+
+## 全屏面板（0.2.0 本地候选）
+
+交互界面使用 Python 标准库 curses，窗口至少 64 列、19 行。可用以下三种方式启动。
+
+| 用途 | 命令 |
+| --- | --- |
+| 离线演练，含合成历史曲线 | `fast-transfer tui --demo` |
+| 通过下文的私有 API 只读监控指定订单 | `fast-transfer tui ORDER_A ORDER_B` |
+| 在服务机查看和控制现有队列 | `fast-transfer tui --service /path/to/xtransfer --state /path/to/state` |
+
+服务机模式只应指定已核实的本地 `xtransfer` Python 启动脚本及对应私有状态目录。客户端使用当前 Python 运行该脚本的 `status`、`pause` 和 `resume` 子命令，可追加订单号筛选。队列服务需另行部署。远程模式每轮最多同时查询 4 个订单，仅使用 GET。正常刷新间隔约 3 秒。加 `--once` 或重定向输出可取一次快照，`--json` 返回单个对象。
+
+- 上下键或 `j/k` 选择订单，`[` 和 `]` 浏览文件，`g` 刷新并跟随当前文件，`q` 退出面板。退出不停止任务。
+- 在服务机或演示中按 `p` 暂停 ready 订单，按 `r` 恢复 paused 订单。核对完整订单号后在 15 秒内按 `y` 确认，其他键取消。暂停在服务端检查点生效。控制结果不明时先查看状态，客户端不重发控制命令。
+- 文件进度按数量计算。R2 和百度两条曲线分别显示相邻采样之间新增确认分片数除以经过秒数，各自按窗口内峰值缩放。接口未提供每片实际字节数，因此不换算成 MB/s。
+- ETA 按最近最多 8 次文件完成记录的平均间隔和剩余文件数估算。至少要观察到两次完成进度变化。暂停、计数回退、刷新失败或长时间没有新样本时清除估计。文件大小差异或排队可能影响准确度，结果仅供参考。
 
 ## 公开源下载到本机
 
@@ -39,8 +56,8 @@ python3 -I -B scripts/build-client.py
 
 - `submit` 调用 `PUT /v1/orders/ORDER_ID`。入队可能触发常驻执行器。同一 ID 和相同输入复用订单，内容冲突会拒绝。超时后先按原 ID 查询，避免重复下单。
 - `status` 调用相同路径的 GET。加 `--watch` 后每 3 秒查询一次，仅显示变化。暂停、挂起、传输完成或进入交接时停止刷新。Ctrl+C 只结束观察。文件完成比例按文件数计算，面板另列活跃文件的已确认分片和当前预约容量。传输完成、NAS 核验和收件人确认分开记录。
-- `--json` 每次更新输出一行 JSON。`--no-color`、`NO_COLOR` 或重定向会关闭动态渲染。退出码 0 表示命令成功，1 表示拒绝，2 表示需复核、订单挂起或命令参数错误，130 表示用户中断。
+- `--json` 每次更新输出一行 JSON。`--no-color`、`NO_COLOR` 或重定向会关闭普通命令的动态渲染。全屏模式下禁用颜色仍可交互。退出码 0 表示命令成功，1 表示拒绝，2 表示需复核、订单挂起或命令参数错误，130 表示用户中断。
 
 ## 验证范围
 
-Linux 上 Python 3.11 至 3.14 均通过 66 项客户端、清单、下载和空间禁网检查。Python 3.14 加入任务和恢复回归后共 92 项通过。测试使用合成下载响应。另在本机回环地址使用临时队列、临时令牌与实际订单 API，验证首次和重复提交、状态查询、同 ID 冲突、订单缺失和认证失败。未启动云端执行器，未验证生产部署、真实公网下载或 TB 级交付。后续验收沿用 [Issue #4](https://github.com/bioinfo-truth/fast-transfer/issues/4) 和 [Issue #7](https://github.com/bioinfo-truth/fast-transfer/issues/7)。
+0.2.0 在 Linux 的 Python 3.11 至 3.14 均通过 76 项客户端、清单、下载和空间禁网检查。Python 3.14 加入任务和恢复回归后共 249 项通过。测试使用合成下载响应。另在本机回环地址使用临时队列、临时令牌与实际订单 API，验证首次和重复提交、状态查询、同 ID 冲突、订单缺失和认证失败。全屏面板在临时双订单队列中验证了取消确认、暂停、恢复、窗口缩放和退出，另一个订单保持原状态。未启动云端执行器，未验证生产部署、真实公网下载或 TB 级交付。后续验收沿用 [Issue #4](https://github.com/bioinfo-truth/fast-transfer/issues/4) 和 [Issue #7](https://github.com/bioinfo-truth/fast-transfer/issues/7)。
