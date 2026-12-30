@@ -6,6 +6,8 @@
 
 **候选体验**是让用户输入项目号或选择数据库及版本，预览文件、总量、缺失项和校验依据，再选择本机下载或委托交付。两种方式沿用同一份确认清单，方便核对最终结果。项目号解析和新版数据库目录尚未验收。
 
+**当前倾向是先验证需求和付费意愿，暂缓决定开源策略。** 先了解谁在下载、遇到什么困难、谁有预算，以及对方愿意为哪种结果付费。待有实际使用和报价反馈后，再讨论哪些功能开放源码、哪些功能免费以及如何收费。
+
 **收费方式待验证。** 可先比较免费自助下载与按单收费的代交付，了解用户是否愿意为省去值守、失败恢复、指定位置交付和完整性报告付费。若实验室有持续更新同一数据库的需求，再评估订阅。优先记录真实询单的目标版本、容量、时限、目的地、报价接受情况以及交付成本，暂未确定价格或时效承诺。
 
 **源站费用与服务成本分开核算。** [Polariseq 公共数据库模块](https://gitee.com/xsx567/polariseq/blob/main/crates/polariseq-core/src/public_data/downloader.rs)使用匿名访问。[NCBI BLAST 公共桶](https://registry.opendata.aws/ncbi-blast-databases/)允许免账号访问。[请求者付费桶](https://docs.aws.amazon.com/AmazonS3/latest/userguide/RequesterPaysBuckets.html)拒绝匿名请求，需认证并明确接受计费。源站可免费下载时，仍要评估自有中转、存储、带宽和人工成本。提供代交付前逐库核对[数据许可与使用条件](https://docs.aws.amazon.com/data-exchange/latest/userguide/open-data.html)。
