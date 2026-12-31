@@ -10,6 +10,7 @@ import sys
 REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = (
     "ft206_relay",
+    "ft_account",
     "ft_cleanup",
     "ft_dynamic",
     "ft_environment",

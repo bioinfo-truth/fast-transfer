@@ -8,7 +8,8 @@ import re
 import time
 import secrets
 from pathlib import Path
-from ft_public_worker import require, save, InputProblem
+from ft_public_worker import identity, require, save, InputProblem
+from ft_account import TIER, authorized, check_account, project_peak
 from ft_recovery import (
     TRANSIENT,
     SEND_TRANSIENT,
@@ -28,10 +29,13 @@ B = Path.home() / ".local/state/fast-transfer-url"
 
 def require_period(row):
     require(
-        row["tier"] == "STANDARD"
+        row["tier"] in ("STANDARD", TIER)
         and all(type(row[k]) is int and row[k] >= 0 for k in ("peak", "a", "b")),
         "invalid-allocation",
     )
+    if "account" in row or row["tier"] == TIER:
+        check_account(row)
+        return
     require(time.gmtime(row["start"])[:2] == time.gmtime(row["end"] - 1)[:2], "renew-month")
     require(row["start"] <= time.time() < row["end"], "budget-expired")
 
@@ -50,7 +54,7 @@ def plan(size, space, peak):
 
 
 class Budget:
-    def __init__(self, n, owner=False):
+    def __init__(self, n, owner=False, claim=None):
         self.path = B / "allowance.json"
         require(
             self.path.is_file()
@@ -60,10 +64,10 @@ class Budget:
         )
         self.snapshot = self.path.read_bytes()
         self.d = json.loads(self.snapshot)
+        self.entry = authorized(self.d, n, claim)
+        self.project = None
         require(
-            self.d["tier"] == "STANDARD"
-            and n in self.d["jobs"]
-            and (not owner or n in self.d.get("biome_owner", [])),
+            n in self.d["jobs"] and (not owner or n in self.d.get("biome_owner", [])),
             "not-reserved",
         )
         require_period(self.d)
@@ -83,6 +87,10 @@ class Budget:
             self.d["peak"] + held == self.d.get("gross_peak", self.d["peak"]), "invalid-retained"
         )
         self.available = self.d["peak"] + retained.get(n, {}).get("bytes", 0)
+        if self.entry:
+            name = self.entry["project"]
+            self.project = self.d["projects"][name]
+            self.available = min(self.available, project_peak(self.d, name, n))
         scope = self.d.get("scope")
         if scope:
             size = scope["sizes"][n]
@@ -94,6 +102,8 @@ class Budget:
     def check(self, a, b):
         require(self.d["start"] <= time.time() < self.d["end"], "budget-expired")
         require(self.d["a"] >= a and self.d["b"] >= b, "operations-exhausted")
+        if self.project is not None:
+            require(self.project["a"] >= a and self.project["b"] >= b, "project-exhausted")
 
     def spend(self, a=0, b=0):
         require(type(a) is int and type(b) is int and min(a, b) >= 0, "invalid-charge")
@@ -101,6 +111,9 @@ class Budget:
         require(self.path.read_bytes() == self.snapshot, "ledger-changed")
         self.d["a"] -= a
         self.d["b"] -= b
+        if self.project is not None:
+            self.project["a"] -= a
+            self.project["b"] -= b
         save(self.path, self.d)
         self.snapshot = self.path.read_bytes()
 
@@ -124,12 +137,20 @@ def check_window_object(window, obj):
     )
 
 
-def run(d, log, rpc, client, ClientError, cut=False, owner=False):
+def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
     n = d["n"]
     url = d["url"]
     with (B / "window.lock").open("a") as f:
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        budget = Budget(n, owner)
+        budget = Budget(n, owner, claim)
+        if claim is not None:
+            require(n == identity(url), "binding")
+            require(d.get("approval", list(claim)) == list(claim), "request-conflict")
+            d["approval"] = list(claim)
+            for field, key in (("expected", "sha256"), ("publisher_md5", "md5")):
+                if key in budget.entry:
+                    require(d.get(field) in (None, budget.entry[key]), "checksum-conflict")
+                    d[field] = budget.entry[key]
         check_retry(d)
         proof = os.environ.get("FT_RESUME_PREFIX_PROOF")
         previous = d.get("window", {})
@@ -182,7 +203,11 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False):
         meta = d["meta"]
         spec = d["spec"]
         retained = budget.d.get("retained", {})
-        available = budget.d["peak"] + retained.get(n, {}).get("bytes", 0)
+        available = (
+            budget.available
+            if claim is not None
+            else budget.d["peak"] + retained.get(n, {}).get("bytes", 0)
+        )
         require(spec["width"] * 2 + 4 * Mi <= available, "peak-budget")
         if budget.d.get("scope"):
             require(meta["size"] == budget.d["scope"]["sizes"][n], "manifest-length")
@@ -438,7 +463,7 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False):
         log("received")
 
 
-def reservation_status(n, owner=False):
+def reservation_status(n, owner=False, claim=None):
     """Read-only advisory view. Admission is checked again under window.lock."""
     result = {"allowed": False, "reason": "no-free-allocation"}
     try:
@@ -449,13 +474,28 @@ def reservation_status(n, owner=False):
         # Never disclose another project's inventory, job ID or source URL.
         if n not in row["jobs"] or owner and n not in row.get("biome_owner", []):
             return dict(allowed=False, reason="not-reserved")
+        entry = authorized(row, n, claim)
+        if entry:
+            project = row["projects"][entry["project"]]
+            result.update(
+                project_a=project["a"],
+                project_b=project["b"],
+                project_peak=project_peak(row, entry["project"], n),
+            )
         result.update(
             expires=row["end"],
             a=row["a"],
             b=row["b"],
             retained_bytes=sum(x["bytes"] for x in row.get("retained", {}).values()),
         )
-        grant = Budget(n, owner)
+        grant = Budget(n, owner, claim)
+        lock = B / "window.lock"
+        if lock.exists():
+            with lock.open("rb") as handle:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError as exc:
+                    raise InputProblem("reservation-busy") from exc
         result["available_peak"] = grant.available
         record = B / (n + ".json")
         if record.exists():

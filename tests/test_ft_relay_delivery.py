@@ -28,7 +28,7 @@ def response(data, **headers):
     return body
 
 
-class LocalRelay(unittest.TestCase):
+class RelayFixture(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (self.root / "incoming").mkdir()
@@ -53,6 +53,12 @@ class LocalRelay(unittest.TestCase):
             self.first: gzip.compress(b"a" * (6 * dyn.Mi), compresslevel=0, mtime=0),
             self.second: b"small",
         }
+        self.configure()
+        self.parts = {}
+        self.interrupt = False
+        self.starts = []
+
+    def configure(self):
         reserve.reserve_groups(
             {str(i): [(url, len(data))] for i, (url, data) in enumerate(self.files.items())},
             48 * dyn.Mi,
@@ -60,9 +66,6 @@ class LocalRelay(unittest.TestCase):
             1000,
             7200,
         )
-        self.parts = {}
-        self.interrupt = False
-        self.starts = []
 
     def read(self, url, *args, byte_range=None, if_match=None, **kwargs):
         data = self.files[url]
@@ -130,6 +133,8 @@ class LocalRelay(unittest.TestCase):
             cli, url, hashlib.sha256(self.files[url]).hexdigest(), publisher_md5=md5
         )
 
+
+class LocalRelay(RelayFixture):
     def test_resume_preserves_first_upload_and_checks_delivery_once(self):
         self.interrupt = True
         md5 = hashlib.md5(self.files[self.first]).hexdigest()

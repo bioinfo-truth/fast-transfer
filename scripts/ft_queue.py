@@ -24,7 +24,9 @@ RESUMABLE = frozenset(
 )
 
 
-def ready(job, record):
+def ready(job, record, *, claim=None):
+    if record and record.get("approval") != (list(claim) if claim is not None else None):
+        return "not-reserved"
     if record and record.get("n", job) != job:
         return "binding"
     if record.get("route") == "direct":
@@ -35,14 +37,14 @@ def ready(job, record):
         return "review"
     if record.get("event") in ("received", "complete"):
         return "ok"
-    return ft_dynamic.reservation_status(job)["reason"]
+    return ft_dynamic.reservation_status(job, claim=claim)["reason"]
 
 
-def candidates(jobs, load):
+def candidates(jobs, load, *, claim=None):
     """Report a separate reason for each blocked job, never block the whole group."""
     allowed, blocked = [], {}
     for job in jobs:
-        reason = ready(job, load(job))
+        reason = ready(job, load(job), claim=claim)
         if reason == "ok":
             allowed.append(job)
         else:
@@ -50,7 +52,7 @@ def candidates(jobs, load):
     return allowed, blocked
 
 
-def transfer(ft, url, expected=None, *, publisher_md5=None):
+def transfer(ft, url, expected=None, *, publisher_md5=None, claim=None):
     """The caller still checks project ownership and its exact approved manifest."""
     job = identity(url)
     with (ft.A / "relay-dispatch.lock").open("a") as lock:
@@ -59,9 +61,11 @@ def transfer(ft, url, expected=None, *, publisher_md5=None):
         if path.is_symlink():
             raise ValueError("unsafe")
         state = json.loads(path.read_bytes()) if path.exists() else {}
-        reason = ready(job, state)
+        reason = ready(job, state, claim=claim)
         if reason != "ok":
             raise PermissionError(reason)
+        if claim is not None:
+            return ft.transfer(url, expected, "relay", publisher_md5=publisher_md5, claim=claim)
         if publisher_md5 is not None:
             return ft.transfer(url, expected, "relay", publisher_md5=publisher_md5)
         return ft.transfer(url, expected, "relay")

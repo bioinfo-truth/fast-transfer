@@ -101,8 +101,9 @@ def status(d):
     return result
 
 
-def transfer(url, expected, mode, *, cut=False, publisher_md5=None):
+def transfer(url, expected, mode, *, cut=False, publisher_md5=None, claim=None):
     n = identity(url)
+    require(mode in ("owner", "auto", "relay", "status", "budget"), "direct-disabled")
     require(not expected or re.fullmatch("[0-9a-f]{64}", expected), "hash")
     if publisher_md5 is not None:
         require(re.fullmatch("[0-9a-fA-F]{32}", publisher_md5), "invalid-md5")
@@ -111,11 +112,16 @@ def transfer(url, expected, mode, *, cut=False, publisher_md5=None):
     if mode == "budget":
         from ft_dynamic import reservation_status
 
-        return reservation_status(n)
+        return reservation_status(n, claim=claim)
     if mode == "status":
         if not path.exists():
             return dict(job=n, state="no-receipt")
-        return status(json.loads(path.read_bytes()))
+        require(not path.is_symlink(), "unsafe")
+        state = json.loads(path.read_bytes())
+        require(
+            state.get("approval") == (list(claim) if claim is not None else None), "not-reserved"
+        )
+        return status(state)
     A.mkdir(parents=True, mode=0o700, exist_ok=True)
     with (A / (n + ".lock")).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -125,6 +131,10 @@ def transfer(url, expected, mode, *, cut=False, publisher_md5=None):
             else dict(n=n, url=url, expected=expected, history=[], event="new")
         )
         require(d["url"] == url and d["n"] == n, "binding")
+        if path.exists():
+            require(
+                d.get("approval") == (list(claim) if claim is not None else None), "not-reserved"
+            )
         if expected:
             require(not d.get("expected") or d["expected"] == expected, "checksum-conflict")
             require(
@@ -147,7 +157,6 @@ def transfer(url, expected, mode, *, cut=False, publisher_md5=None):
             d["publisher_md5"] = publisher_md5
         if d["event"] == "complete":
             return status(d)
-        require(mode in ("owner", "auto", "relay"), "direct-disabled")
         require(d.get("route") in (None, "r2"), "legacy-direct-paused")
         d["route"] = "r2"
         require(
@@ -167,13 +176,13 @@ def transfer(url, expected, mode, *, cut=False, publisher_md5=None):
         if d["event"] != "received":
             if d.get("failure"):
                 raise InputProblem(d["failure"]["reason"])
-            Budget(n, mode == "owner")
+            Budget(n, mode == "owner", claim)
             from ft206_relay import client, ClientError
 
             from ft_recovery import failure_class
 
             try:
-                run(d, log, rpc, client, ClientError, cut, mode == "owner")
+                run(d, log, rpc, client, ClientError, cut, mode == "owner", claim)
             except InputProblem as exc:
                 category = failure_class(exc.code)
                 if category in ("source-denied", "integrity") or exc.code in {
@@ -197,6 +206,7 @@ if __name__ == "__main__":
     os.umask(0o077)
     p = argparse.ArgumentParser()
     p.add_argument("url")
+    p.add_argument("--claim", nargs=3, metavar=("PROJECT", "REQUEST", "MANIFEST_SHA256"))
     p.add_argument("--sha256")
     p.add_argument("--md5", help="expected publisher MD5 for the transferred file")
     g = p.add_mutually_exclusive_group()
@@ -206,11 +216,14 @@ if __name__ == "__main__":
     a = p.parse_args()
     try:
         mode = "budget" if a.budget else "status" if a.status else "relay"
-        out = transfer(a.url, a.sha256, mode, publisher_md5=a.md5)
+        out = transfer(a.url, a.sha256, mode, publisher_md5=a.md5, claim=a.claim)
         print(json.dumps(out))
         if a.budget:
             sys.exit(0 if out["allowed"] else 3)
         sys.exit(0 if out["state"] == "complete" else 3)
     except Exception as e:
-        print(json.dumps(dict(error=e.code if isinstance(e, InputProblem) else type(e).__name__)))
+        code = e.code if isinstance(e, InputProblem) else type(e).__name__
+        if isinstance(e, BlockingIOError):
+            code = "reservation-busy"
+        print(json.dumps(dict(error=code)))
         sys.exit(75 if isinstance(e, BlockingIOError) else 1)
