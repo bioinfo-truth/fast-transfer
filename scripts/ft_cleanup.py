@@ -13,7 +13,7 @@ sys.path[:0] = [
     str(Path(__file__).resolve().parents[1]),
 ]
 from ft_public_worker import save, identity, require
-from ft_dynamic import B, require_period
+from ft_dynamic import B, check_window_object, require_period
 
 DAY = 86400
 PREFIX = "ft206-validation/dynamic-"
@@ -91,14 +91,8 @@ def reconcile(s, b, key, window, now, ttl):
         if now - item["LastModified"].timestamp() < ttl:
             return "young"
         h = s.head_object(**scope)
-        nonce = h.get("Metadata", {}).get("session", "")
-        require(
-            re.fullmatch("[0-9a-f]{32}", nonce)
-            and (not window or nonce == window["nonce"])
-            and h["ETag"] == item["ETag"]
-            and h["ContentLength"] == item["Size"],
-            "binding",
-        )
+        check_window_object(window, h)
+        require(h["ETag"] == item["ETag"] and h["ContentLength"] == item["Size"], "binding")
         s.delete_object(**scope, IfMatch=h["ETag"])
         action = "deleted"
     require(not listing(s, b, key).get(key), "cleanup-unknown")

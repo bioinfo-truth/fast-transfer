@@ -18,7 +18,7 @@ class Cleanup(unittest.TestCase):
         self.n = gc.identity(self.url)
         self.key = gc.PREFIX + self.n + "-0.bin"
         self.row = dict(Key=self.key, Size=5, ETag="tag", LastModified=datetime.now(timezone.utc))
-        self.win = dict(nonce="a" * 32, upload="u")
+        self.win = dict(nonce="a" * 32, upload="u", length=5)
         self.path = self.base / (self.n + ".json")
         self.now = time.time() + 90000
         self.s.list_objects_v2.return_value = {"Contents": [self.row]}
@@ -46,6 +46,31 @@ class Cleanup(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.clean()
         self.s.delete_object.assert_not_called()
+
+    def test_remote_agreement_cannot_override_checkpoint(self):
+        for fields in ({"length": 6}, {"length": None}, {"etag": "previous"}):
+            with self.subTest(fields=fields):
+                state = json.loads(self.path.read_bytes())
+                state["window"] = dict(self.win, **fields)
+                gc.save(self.path, state)
+                with self.assertRaisesRegex(ValueError, "binding"):
+                    self.clean()
+                self.s.delete_object.assert_not_called()
+                self.assertEqual(json.loads(self.path.read_bytes()), state)
+
+    def test_lost_delete_reply_rechecks_before_releasing_reservation(self):
+        ledger = self.base / "allowance.json"
+        gc.save(ledger, dict(jobs=[self.n], active=self.n))
+        self.s.delete_object.side_effect = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            self.clean()
+        self.assertEqual(json.loads(ledger.read_bytes())["active"], self.n)
+        self.assertIn("window", json.loads(self.path.read_bytes()))
+        self.s.list_objects_v2.return_value = {}
+        self.clean()
+        self.s.delete_object.assert_called_once_with(Bucket="b", Key=self.key, IfMatch="tag")
+        self.assertIsNone(json.loads(ledger.read_bytes())["active"])
+        self.assertEqual(json.loads(self.path.read_bytes())["event"], "relay-expired")
 
     def test_unknown_outcome(self):
         with self.assertRaisesRegex(ValueError, "cleanup-unknown"):

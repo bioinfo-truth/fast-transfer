@@ -1,13 +1,16 @@
 """Fault injection across the real controller, journal, locks and storage budget."""
 
+from datetime import datetime, timezone
 import fcntl
 import json
+import os
 from pathlib import Path
 import tempfile
 import time
 import unittest
 from unittest.mock import patch
 
+from scripts import ft_cleanup as gc
 from scripts import ft_url as cli
 import ft_dynamic as dyn
 import ft_reserve as reserve
@@ -149,6 +152,59 @@ class Recovery(unittest.TestCase):
 
     def grant(self):
         return json.loads((self.root / "allowance.json").read_bytes())
+
+    def test_sink_failure_pins_version_for_retry_and_expiry(self):
+        # Keep the synthetic allocation valid across the full inactivity interval.
+        self.now -= 2 * gc.DAY
+        grant = self.grant()
+        grant["start"] = self.now
+        save(self.root / "allowance.json", grant)
+        rpc = self.rpc
+
+        def fail_sink(role, q):
+            if q["op"] == "sink":
+                return {"error": "sink-unavailable"}
+            return rpc(role, q)
+
+        with patch.object(self, "rpc", fail_sink):
+            with self.assertRaisesRegex(InputProblem, "sink-unavailable"):
+                self.run_job(self.b)
+        job = identity(self.b)
+        path = self.root / (job + ".json")
+        checkpoint = json.loads(path.read_bytes())
+        self.assertEqual(checkpoint["window"].get("etag"), "version")
+        key, obj = next(iter(self.store.objects.items()))
+        obj["ETag"] = "replacement"
+        with self.assertRaisesRegex(InputProblem, "binding"):
+            self.run_job(self.b)
+        self.assertEqual(self.offsets[self.b], 0)
+        modified = datetime.fromtimestamp(self.now, timezone.utc)
+
+        def inventory(**kwargs):
+            return dict(
+                Contents=[
+                    dict(Key=k, Size=v["ContentLength"], ETag=v["ETag"], LastModified=modified)
+                    for k, v in self.store.objects.items()
+                ]
+            )
+
+        os.utime(path, (self.now, self.now))
+        self.advance(gc.DAY + 1)
+
+        def clean():
+            gc.sweep(self.root, lambda: (self.store, "fixture"), self.now, daily=True)
+
+        with patch.object(self.store, "list_objects_v2", inventory, create=True):
+            with self.assertRaisesRegex(InputProblem, "review-required"):
+                clean()
+            self.assertIn(key, self.store.objects)
+            self.assertEqual(self.grant()["active"], job)
+            obj["ETag"] = "version"
+            clean()
+        self.assertFalse(self.store.objects)
+        self.assertIsNone(self.grant()["active"])
+        self.assertEqual(json.loads(path.read_bytes())["event"], "relay-expired")
+        self.assertFalse(self.delivered)
 
     def test_recovers_first_part_once(self):
         self.probe_errors = ["ConnectionRefusedError"]
