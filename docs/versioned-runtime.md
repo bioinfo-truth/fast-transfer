@@ -25,6 +25,23 @@ python3 -ISB scripts/check-m1-release.py --full --task-sdk-license "$SDK_LICENSE
 
 发布检查核对编码器和许可证摘要、归档成员、权限、版本、运行模块与清单。随后在独立临时目录用包内运行模块和编码器重复执行上传、回读、重试、进程中断、[本地清理与交付回执核对](operator-runbook.md#清理和交付前复核上传回执)测试。测试脚本与公开样例从干净检出复制，网络由内核限制。报告中的 `task.network_denied` 是重复执行的用例数，不能与首次禁网回归相加。已合并文件的恢复条件见[操作手册](operator-runbook.md#合并后只读恢复)。
 
+### 可选的 4 GiB 分片恢复演练
+
+在 Linux 上准备固定编码器和同一提交的 SDK 许可证。为临时文件选择有至少 15 GiB 空闲空间的磁盘目录。使用已检出的提交，测试不需要账号或凭据。
+
+```sh
+set -eu
+umask 077
+mkdir -p scratch
+export TMPDIR="$(cd scratch && pwd -P)"
+out="$(mktemp -d)/artifacts"
+python3 -ISB scripts/check-m1-release.py --full --task-study --task-sdk-license "$SDK_LICENSE" "$out"
+(cd "$out" && sha256sum --check SHA256SUMS)
+python3 -ISB -c 'import json,sys; print(json.load(open(sys.argv[1]))["task"]["boundary_study"])' "$out/verification.json"
+```
+
+只有显式传入 `--task-study` 才会运行。发布检查先解包并验证 Task 代码和编码器，再启动继承内核禁网限制的测试进程。临时目录含两份独立的 4 GiB 合成载荷，分别模拟客户端文件和服务端收件。演练从进程退出前保存的 1023 条分片确认记录恢复，检查末片、合并、损坏回读和只读复验。结果单列在 `task.boundary_study`，不计入 `task.network_denied`。详见[分片与磁盘验证说明](validation/m1-storage-integrity.md#4-gib-实字节分片与进程退出)。
+
 ## 早期运行包记录
 
 `scripts/build-mvp-release.py`只从干净的已跟踪工作树打包运行模块、公开候选manifest、guard、已构建helper和SDK许可证，不复制工作目录、实验文件、认证配置或Go缓存。helper必须事先按固定SDK集成构建/检查；打包器本身不证明任意传入二进制来源，也不联网安装依赖。

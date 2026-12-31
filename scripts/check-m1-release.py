@@ -26,7 +26,7 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def run(cwd, *args):
+def run(cwd, *args, timeout=600):
     result = subprocess.run(
         args,
         cwd=cwd,
@@ -39,7 +39,7 @@ def run(cwd, *args):
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        timeout=600,
+        timeout=timeout,
     )
     if result.returncode:
         raise SystemExit(result.stdout[-4000:] or "command failed")
@@ -197,7 +197,49 @@ def unpack_task(archive, stage, revision, sdk, expected):
     return manifest_digest
 
 
-def task_package(root, output, revision, sdk_license, sdk):
+def boundary_report(output, count):
+    """Reject a skipped study or a report for a smaller, incomplete run."""
+    lines = re.findall(r"TASK_STUDY (\{[^\n]+\})", output)
+    if test_count(output) != 1 or len(lines) != 1:
+        raise SystemExit("missing Task boundary report")
+    report = json.loads(lines[0])
+    expected = dict(
+        schema="task-boundary-v1",
+        source_bytes=count * 4 * 1024**2,
+        part_bytes=4 * 1024**2,
+        confirmed_before_exit=count - 1,
+        resumed_parts=[count - 1],
+        readback_bytes=count * 4 * 1024**2,
+        readback_attempts=2,
+        merge_calls=1,
+        corrupt_tail_rejected=True,
+        cloud_verified=False,
+        delivered=False,
+    )
+    if (
+        not isinstance(report, dict)
+        or any(type(report.get(k)) is not type(v) or report[k] != v for k, v in expected.items())
+        or type(report["resumed_parts"][0]) is not int
+        or not isinstance(report.get("sha256"), str)
+        or not re.fullmatch("[0-9a-f]{64}", report["sha256"])
+        or not isinstance(report.get("md5"), str)
+        or not re.fullmatch("[0-9a-f]{32}", report["md5"])
+        or any(
+            type(report.get(k)) is not int or report[k] <= 0
+            for k in (
+                "sqlite_upload_sample_peak_bytes",
+                "worker_max_rss_kib",
+                "source_allocated_bytes",
+                "service_allocated_bytes",
+                "sqlite_allocated_bytes",
+            )
+        )
+    ):
+        raise SystemExit("incomplete Task boundary report")
+    return report
+
+
+def task_package(root, output, revision, sdk_license, sdk, *, study=False):
     archive = output / f"fast-transfer-task-{revision[:7]}.tar.gz"
     info = json.loads(
         run(
@@ -247,6 +289,7 @@ def task_package(root, output, revision, sdk_license, sdk):
     for name in (
         ISOLATED,
         "tests/support/task_upload_process_worker.py",
+        "tests/support/task_boundary_study.py",
         "tests/support/task_verification.py",
         "examples/ncbi-ecoli/manifest.json",
         *(f"tests/{module}.py" for module in TASK_SUITES),
@@ -258,7 +301,7 @@ def task_package(root, output, revision, sdk_license, sdk):
     helper.parent.mkdir(parents=True)
     shutil.copy(stage / "bin/ft-sdk-codec", helper)
     count = suite(stage, ISOLATED, *TASK_SUITES)
-    return dict(
+    report = dict(
         archive=archive.name,
         sha256=info["archive_sha256"],
         revision=revision,
@@ -266,6 +309,12 @@ def task_package(root, output, revision, sdk_license, sdk):
         manifest_sha256=manifest,
         network_denied=count,
     )
+    if study:
+        result = run(
+            stage, *PYTHON, ISOLATED, "support.task_boundary_study.Boundary.test_full", timeout=3600
+        )
+        report["boundary_study"] = boundary_report(result, 1024)
+    return report
 
 
 def main():
@@ -280,6 +329,11 @@ def main():
         help="compare full-size recovery windows on loopback (requires 6 GiB free in /tmp)",
     )
     parser.add_argument(
+        "--task-study",
+        action="store_true",
+        help="exercise a 4 GiB Task restart on disk (requires --task-sdk-license and 15 GiB free)",
+    )
+    parser.add_argument(
         "--task-sdk-license",
         type=Path,
         help="also package and retest Task using the pinned SDK LICENSE (requires --full)",
@@ -290,6 +344,11 @@ def main():
         help="also test the extracted relay offline using local boto3 dependencies",
     )
     args = parser.parse_args()
+    if args.task_study:
+        if args.task_sdk_license is None:
+            parser.error("--task-study requires --task-sdk-license")
+        if shutil.disk_usage(tempfile.gettempdir()).free < 15 * 1024**3:
+            parser.error("--task-study requires 15 GiB free in TMPDIR")
     if args.storage_sdk_dir is not None and not args.storage_sdk_dir.is_dir():
         parser.error("expected a local directory with boto3 and its dependencies")
     if args.task_sdk_license is not None:
@@ -354,6 +413,7 @@ def main():
                 revision,
                 args.task_sdk_license.resolve(),
                 expected,
+                study=args.task_study,
             )
             packages.append("task")
         (args.destination / "SHA256SUMS").write_text(

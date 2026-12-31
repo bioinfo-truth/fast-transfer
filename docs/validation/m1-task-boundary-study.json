@@ -1,0 +1,31 @@
+{
+  "boundary_study": {
+    "cloud_verified": false,
+    "confirmed_before_exit": 1023,
+    "corrupt_tail_rejected": true,
+    "delivered": false,
+    "md5": "91a4bb6fb4a1a963a67649a2bdc3be5a",
+    "merge_calls": 1,
+    "part_bytes": 4194304,
+    "readback_attempts": 2,
+    "readback_bytes": 4294967296,
+    "resumed_parts": [
+      1023
+    ],
+    "schema": "task-boundary-v1",
+    "service_allocated_bytes": 4294971392,
+    "sha256": "57b4c4bd47b008fd7efdb7a3d2fd138146c458c24274ef35713a1039a985ac7f",
+    "source_allocated_bytes": 4294971392,
+    "source_bytes": 4294967296,
+    "sqlite_allocated_bytes": 270336,
+    "sqlite_upload_sample_peak_bytes": 286720,
+    "worker_max_rss_kib": 59892
+  },
+  "environment": "development-server-linux-amd64",
+  "helper_sha256": "1b2f66c08ef1d423e5f6016f2037b0ac9ca1d1b00794b146bf64944ba88f82fa",
+  "network": "seccomp-denied",
+  "storage": "local-synthetic",
+  "tested_task_archive_sha256": "35bf76350eb85a11912fead671f4bcded9ff6d002623b1009352f0ef2dc286e2",
+  "tested_task_manifest_sha256": "c08a20cca6699497d5e5653e8ac8f5679ea9d4cef1db019c7384f1806d477cd6",
+  "tested_task_revision": "4b33185e56fd96a72ea26aed763a3ca5d71cfd64"
+}

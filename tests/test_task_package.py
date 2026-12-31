@@ -92,3 +92,61 @@ class ArchiveTests(unittest.TestCase):
     def test_excess_permissions(self):
         with self.assertRaisesRegex(SystemExit, "invalid Task archive member"):
             self.unpack(mode=0o644)
+
+
+class StudyReportTests(unittest.TestCase):
+    def report(self, **changes):
+        row = dict(
+            schema="task-boundary-v1",
+            source_bytes=2**32,
+            part_bytes=2**22,
+            confirmed_before_exit=1023,
+            resumed_parts=[1023],
+            readback_bytes=2**32,
+            readback_attempts=2,
+            merge_calls=1,
+            corrupt_tail_rejected=True,
+            cloud_verified=False,
+            delivered=False,
+            md5="a" * 32,
+            sha256="b" * 64,
+            sqlite_upload_sample_peak_bytes=32768,
+            worker_max_rss_kib=51200,
+            source_allocated_bytes=2**32,
+            service_allocated_bytes=2**32,
+            sqlite_allocated_bytes=32768,
+        )
+        row.update(changes)
+        return f"test_full ... TASK_STUDY {json.dumps(row)}\nok\n\nRan 1 test in 1.000s\n\nOK"
+
+    def test_complete_boundary(self):
+        row = release["boundary_report"](self.report(), 1024)
+        self.assertEqual(row["source_bytes"], 2**32)
+
+    def test_requires_exactly_one_completed_run(self):
+        for output in (
+            self.report().replace("TASK_STUDY", "OTHER"),
+            self.report() + "\n" + self.report(),
+            self.report() + " (skipped=1)",
+            self.report().replace("OK", "FAILED"),
+        ):
+            with self.assertRaises(SystemExit):
+                release["boundary_report"](output, 1024)
+
+    def test_small_replayed_or_mislabelled_study_is_incomplete(self):
+        for change in (
+            dict(source_bytes=12 * 1024**2),
+            dict(part_bytes=2**20),
+            dict(resumed_parts=[1022, 1023]),
+            dict(resumed_parts=[1023.0]),
+            dict(merge_calls=True),
+            dict(readback_bytes=2**32 - 1),
+            dict(corrupt_tail_rejected=False),
+            dict(cloud_verified=True),
+            dict(delivered=True),
+            dict(sha256=None),
+            dict(md5="bad"),
+            dict(sqlite_upload_sample_peak_bytes=0),
+        ):
+            with self.subTest(change=change), self.assertRaises(SystemExit):
+                release["boundary_report"](self.report(**change), 1024)
