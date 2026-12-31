@@ -32,6 +32,8 @@
 
 **常规路径是从 EMBL-EBI 的 ENA 获取现成的 FASTQ.gz。** 按 Run 查找文件，不因输入 SRR 编号或发现 SRA 对象就直接下载 SRA。仅在确认没有符合要求的现成 FASTQ.gz、只有 `.sra` 可用时，才按通用确认规则自动下载该文件并在本地转换为 FASTQ.gz，无需另选转换位置。查询超时或权限不足时标记为尚未确认。
 
+**SRA Toolkit 按需使用。** 需要本地转换时，优先检测并复用已有可用版本。缺失时支持提示用户或按授权自动安装。直接获取 FASTQ.gz 和仅获取元数据不依赖该工具。详见[首版 SRA Toolkit 依赖管理](https://github.com/bioinfo-truth/fast-transfer/wiki/First-Release#sra-toolkit-依赖管理)。
+
 [ENA 文件说明](https://ena-docs.readthedocs.io/en/latest/retrieval/file-download/archive-generated-files.html)区分研究者提交的文件和归档系统生成的文件。建议清单分别标注研究者原始提交、ENA 生成或本地转换，来源不明时标为未知。
 
 **候选验收标准**是提供一份能关联样本、Run 编号和交付文件的表格，标明文件来源，区分直接下载与本地转换。同一样本对应多个 Run 时保留全部对应关系。来源未提供分组时标为未知，不根据文件名推断。无法获取或转换失败的 Run 单独列出，避免把部分交付标为整单完成。
