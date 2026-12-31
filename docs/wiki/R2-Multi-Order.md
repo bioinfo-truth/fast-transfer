@@ -521,3 +521,8 @@ GTDB R232 生产验收的 12 个官方分卷均已经百度网盘写入 NAS，�
 
 - 保留 M1 开发 Goal 用于实现和验收。日常下载交给[本地轮询脚本](https://github.com/bioinfo-truth/fast-transfer/blob/f09a1f384cc7ea845f8a029d21593b6c16fe572f/docs/relay-operations.md#静默轮询下载进度)跟进。控制端启动一次脚本，默认每 60 秒读取本地订单日志，连续 30 分钟没有新进展时退出。两个时间均可配置。
 - 正常进度保持静默，完成、失败、无法读取或停滞时仅返回一次 JSON。脚本不调用模型、不向存储或接收端发请求、不清理或重试订单。停滞仅说明需要核查。开发服务器上使用合成订单验证，尚未切换运行端。
+
+### M1 验收索引与百度预创建失败复验
+
+- [六个 Issue 的验收索引](https://github.com/bioinfo-truth/fast-transfer/blob/e3afb99cff0505557cba2c621a4620a28d08920a/docs/validation/m1-acceptance.md)按本机回归、历史实测和现场待验列出证据。[集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 的发布检查在同时构建中转与 Task 包时，新增两项解包后的禁网测试。
+- [#10](https://github.com/bioinfo-truth/fast-transfer/issues/10) 的测试用本地文件衔接两套模块，模拟百度预创建返回整数错误码 `20016`。正常落盘和接收回执丢失后恢复两种情况下，中转对象和未完成上传都已清空。另一订单仍可完成，失败任务的文件保留，重开后没有误报交付或重发预创建。旧整文件服务另有独立兼容补丁。真实 R2 三天自然到期、现场调度器和部署仍待核验。
