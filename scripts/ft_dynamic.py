@@ -127,6 +127,25 @@ class Budget:
         self.snapshot = self.path.read_bytes()
 
 
+def check_window_object(window, obj):
+    """Match HEAD to the recorded transfer, including any previously observed version."""
+    nonce = obj.get("Metadata", {}).get("session", "")
+    tag = obj.get("ETag")
+    require(
+        isinstance(nonce, str)
+        and re.fullmatch("[0-9a-f]{32}", nonce)
+        and nonce == window.get("nonce")
+        and type(window.get("length")) is int
+        and window["length"] > 0
+        and obj["ContentLength"] == window["length"]
+        and obj.get("StorageClass", "STANDARD") == "STANDARD"
+        and isinstance(tag, str)
+        and tag.strip() not in ("", "*")
+        and window.get("etag", tag) == tag,
+        "binding",
+    )
+
+
 def run(d, log, rpc, client, ClientError, cut=False, owner=False):
     n = d["n"]
     url = d["url"]
@@ -376,12 +395,11 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False):
                 )
                 obj = head()
             if obj:
-                require(
-                    obj["Metadata"].get("session") == w["nonce"]
-                    and obj["ContentLength"] == w["length"]
-                    and obj.get("StorageClass", "STANDARD") == "STANDARD",
-                    "binding",
-                )
+                check_window_object(w, obj)
+                if "etag" not in w:
+                    # Persist before calling the sink, which can fail without a receipt.
+                    w["etag"] = obj["ETag"]
+                    log("object-bound")
                 if not w.get("received"):
                     require(budget.d["end"] - time.time() > 1800, "reservation-ending")
                     cap = s.generate_presigned_url("get_object", Params=k, ExpiresIn=1800)
