@@ -239,6 +239,32 @@ def send(q, key):
         r.close()
 
 
+def checked_tail(path, state, pos, length, digest):
+    """Re-read the last committed window before acknowledging a lost reply."""
+    end = pos + length
+    chunks = state.get("chunks")
+    require(
+        state["offset"] == end
+        and state.get("last") == digest
+        and chunks
+        and chunks[-1] == [length, digest]
+        and sum(size for size, _ in chunks) == end
+        and path.is_file(),
+        "lost-checkpoint",
+    )
+    sha = hashlib.sha256()
+    with path.open("rb") as stream:
+        info = os.fstat(stream.fileno())
+        require(info.st_size == end and info.st_nlink == 1, "lost-checkpoint")
+        stream.seek(pos)
+        while stream.tell() < end:
+            data = stream.read(min(Mi, end - stream.tell()))
+            require(data, "short-recheck")
+            sha.update(data)
+    require(sha.hexdigest() == digest, "transport-hash")
+    return digest
+
+
 def sink(q, key, n):
     # Both directories must be provisioned on the intended delivery volume.
     # A missing mount must not silently redirect payloads to the system disk.
@@ -318,10 +344,15 @@ def sink(q, key, n):
         require(not dst.exists(), "destination-conflict")
         if op == "space":
             require(not f.exists() or order.exists(), "existing-part")
-            return dict(space=room(base), offset=d["offset"], last=d.get("last"))
+            reply = dict(space=room(base), offset=d["offset"], last=d.get("last"))
+            if "checkpoint" in q and d["offset"] != pos:
+                tail = q["checkpoint"]
+                reply["verified_tail"] = checked_tail(f, d, pos, tail["length"], tail["sha"])
+            return reply
         length = q["length"]
         end = pos + length
-        if d["offset"] == end and d["last"] == q["sha"] and f.stat().st_size == end:
+        if d["offset"] == end:
+            checked_tail(f, d, pos, length, q["sha"])
             return dict(offset=end)
         require(
             pos == d["offset"] and (f.stat().st_size if f.exists() else 0) >= pos,

@@ -54,16 +54,20 @@ def _inventory(store, budget, bucket, key, upload):
 def _check_endpoints(d, rpc):
     meta = d["meta"]
     request = dict(url=d["url"], op="space", meta=meta, pos=d["pos"])
+    if d["pos"]:
+        last = d["windows"][-1]
+        require(
+            last[0] >= 0 and last[1] > 0 and last[0] + last[1] == d["pos"], "checkpoint-changed"
+        )
+        request.update(pos=last[0], checkpoint=dict(length=last[1], sha=last[2]))
     room = rpc("sink", request)
     require(
         room.get("offset") == d["pos"] and room.get("space", 0) >= meta["size"] - d["pos"],
         "offset-or-space",
     )
     if d["pos"]:
-        last = d["windows"][-1]
         require(
-            last[0] + last[1] == d["pos"]
-            and last[2] == room.get("last")
+            last[2] == room.get("last") == room.get("verified_tail")
             and re.fullmatch("[0-9a-f]{64}", last[2]),
             "checkpoint-changed",
         )
@@ -174,6 +178,7 @@ def park_expired_empty(job, journal_sha256, *, gate, rpc, client, claim=None):
                 generation=first,
             )
         )
+        w["audited_empty"] = True
         d["retry"] = dict(at=now, attempt=0, category="reconciled", reason="expired-empty-upload")
         d["event"] = "source-backoff"
         d["history"].append([d["event"], now])

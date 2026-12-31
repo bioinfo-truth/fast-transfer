@@ -26,6 +26,15 @@ from ft_recovery import (
     validate_resume,
 )
 
+# An unlocked ledger at one of these checkpoints needs reconciliation.
+# A budget query must not advertise an uncertain write as runnable.
+UNCERTAIN = {
+    "create-intent": "reconcile-create",
+    "parts-requested": "part-outcome-unknown",
+    "complete-requested": "completion-unknown",
+    "abort-requested": "cleanup-unknown",
+}
+
 Mi = 1024**2
 B = Path.home() / ".local/state/fast-transfer-url"
 
@@ -202,6 +211,8 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                 raise InputProblem(reply["error"])
             return reply
 
+        if d.get("event") in ("object-bound", "window-verified", "window-closed"):
+            require(d.get("meta") and d.get("spec") and "pos" in d, "lost-checkpoint")
         if "meta" not in d:
             while True:
                 try:
@@ -264,6 +275,44 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                 require("parts" not in previous and row["bytes"] == limit, "retained-binding")
         elif d.get("window"):
             require(budget.d.get("active") == n, "window-not-reserved")
+        if d.get("event") == "window-closed" and budget.d.get("active") == n:
+            # The close receipt is durable before the separate ledger release.
+            # The final window skips the loop, so repair this gap here.
+            require(not previous and n not in retained and d.get("windows"), "lost-checkpoint")
+            start, length, _, _ = d["windows"][-1]
+            require(start + length == d["pos"] and length > 0, "lost-checkpoint")
+            budget.d["active"] = None
+            budget.spend()
+        if d.get("event") in ("object-bound", "window-verified"):
+            require(
+                budget.d.get("active") == n
+                and n not in retained
+                and previous.get("upload")
+                and previous.get("parts")
+                and previous.get("completing") is True
+                and previous.get("etag")
+                and previous.get("nonce")
+                and type(previous.get("length")) is int
+                and 0 < previous["length"] <= min(spec["width"], meta["size"] - d["pos"])
+                and re.fullmatch("[0-9a-f]{64}", previous.get("sha", ""))
+                and previous.get("received", False) is (d["event"] == "window-verified"),
+                "lost-checkpoint",
+            )
+            # This also covers a sink commit followed by a lost SSH reply.
+            # A previous receiver without byte verification cannot authorize deletion.
+            tail = dict(length=previous["length"], sha=previous["sha"])
+            receipt = ask("space", meta=meta, pos=d["pos"], checkpoint=tail)
+            if receipt["offset"] == d["pos"]:
+                require(not previous.get("received"), "lost-checkpoint")
+            else:
+                require(
+                    receipt["offset"] == d["pos"] + tail["length"]
+                    and receipt.get("last") == receipt.get("verified_tail") == tail["sha"],
+                    "lost-checkpoint",
+                )
+                if not previous.get("received"):
+                    previous["received"] = True
+                    log("window-verified")
         if "expired_window" in d:
             old = d["expired_window"]
             pos = d["pos"]
@@ -343,6 +392,10 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                 up = dict(k, UploadId=w["upload"])
                 if "parts" not in w:
                     seen = part_inventory(s, budget, up, length, spec["step"])
+                    # A part arriving after the two empty observations means
+                    # another writer may still exist. Keep the parked charge.
+                    if w.get("audited_empty"):
+                        require(not seen, "late-part")
 
                     original_length = length
                     selected = w.get("prefix_proof") or proof
@@ -403,6 +456,7 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                                 )
                             )
                     budget.spend(a=sum("cap" in p for p in parts))
+                    w.pop("audited_empty", None)
                     w["inflight"] = [i for i, part in enumerate(parts, 1) if "cap" in part]
                     log("parts-requested")
                     try:
@@ -572,11 +626,12 @@ def reservation_status(n, owner=False, claim=None):
             d = json.loads(record.read_bytes())
             require(d["n"] == n, "binding")
             require(d.get("route") in (None, "r2"), "legacy-direct-paused")
-            if d.get("event") == "abort-requested":
-                raise InputProblem("cleanup-unknown")
             if d.get("failure"):
                 result["failure"] = d["failure"]["category"]
                 raise InputProblem(d["failure"]["reason"])
+            if d.get("event") in UNCERTAIN:
+                result["failure"] = "reconciliation-required"
+                raise InputProblem(UNCERTAIN[d["event"]])
             if d.get("retry"):
                 result.update(next_retry=d["retry"]["at"], failure=d["retry"]["category"])
                 check_retry(d)
@@ -595,7 +650,7 @@ def reservation_status(n, owner=False, claim=None):
         result["reason"] = exc.code
         if exc.code == "reservation-busy":
             result["recovery"] = "wait-for-slot-or-reconcile-active-window"
-        elif exc.code in ("cleanup-unknown", "part-outcome-unknown", "completion-unknown"):
+        elif exc.code in UNCERTAIN.values():
             result["recovery"] = "reconcile-object-and-upload"
         elif exc.code == "retry-pending":
             result["recovery"] = "wait-for-retry"

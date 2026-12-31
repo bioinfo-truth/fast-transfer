@@ -113,7 +113,10 @@ class Recovery(unittest.TestCase):
             tag = '"other"' if self.changed else '"fixed"'
             return dict(tag=tag, size=self.sizes[url], space=10**9, expected=None)
         if op == "space":
-            return dict(offset=self.offsets[url], space=10**9)
+            room = dict(offset=self.offsets[url], space=10**9)
+            if "checkpoint" in q and self.offsets[url] > q["pos"]:
+                room.update(last="b" * 64, verified_tail="b" * 64)
+            return room
         if op == "send":
             parts = []
             for i, p in enumerate(q["parts"], 1):

@@ -189,12 +189,14 @@ def transfer(url, expected, mode, *, cut=False, publisher_md5=None, claim=None):
                     # but the queue must not infer success from a retry timer.
                     raise
                 category = failure_class(exc.code)
-                if category in ("source-denied", "integrity") or exc.code in {
+                rebound = exc.code == "binding" and d["event"] in ("object-bound", "window-verified")
+                if rebound or category in ("source-denied", "integrity") or exc.code in {
                     "part-outcome-unknown",
                     "completion-unknown",
                     "reconcile-create",
                     "cleanup-unknown",
                     "inventory-unknown",
+                    "late-part",
                     "retained-binding",
                 }:
                     d["failure"] = dict(reason=exc.code, category=category)

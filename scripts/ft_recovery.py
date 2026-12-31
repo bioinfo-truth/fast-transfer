@@ -60,6 +60,9 @@ def failure_class(reason):
         "source-validator-required",
         "window-hash",
         "transport-hash",
+        "lost-checkpoint",
+        "short-recheck",
+        "object-changed",
         "publisher-md5",
         "gzip-integrity",
     ):

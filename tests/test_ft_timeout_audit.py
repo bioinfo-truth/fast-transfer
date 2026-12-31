@@ -97,6 +97,27 @@ class TimeoutAudit(unittest.TestCase):
         self.assertEqual(self.env.grant()["peak"], self.initial["peak"])
         self.assertFalse(self.store.aborts)
 
+    def test_receiver_metadata_without_tail_proof_is_insufficient(self):
+        self.probe.side_effect = lambda *_: dict(offset=self.pos, space=10**9, last="b" * 64)
+        with self.assertRaisesRegex(InputProblem, "checkpoint-changed"):
+            self.parked()
+        self.assertEqual(self.probe.call_count, 1)
+        self.assert_held()
+
+    def test_late_part_after_parking_blocks_new_writes_and_keeps_charge(self):
+        self.parked()
+        before = self.env.grant()
+        writes = list(self.store.puts)
+        self.store.list_parts.return_value = dict(
+            self.parts, Parts=[dict(PartNumber=1, Size=64 * dyn.Mi, ETag='"' + "c" * 32 + '"')]
+        )
+        with self.assertRaisesRegex(InputProblem, "late-part"):
+            self.env.run_job(self.a)
+        self.assertEqual(self.env.grant()["retained"], before["retained"])
+        self.assertIsNone(self.env.grant()["active"])
+        self.assertEqual(self.store.puts, writes)
+        self.assertFalse(self.store.aborts)
+
     def test_no_proof_from_partial_inventory(self):
         self.store.list_multipart_uploads.return_value = dict(self.page, IsTruncated=True)
         with self.assertRaisesRegex(InputProblem, "generation-conflict"):
