@@ -474,3 +474,9 @@ GTDB R232 生产验收的 12 个官方分卷均已经百度网盘写入 NAS，�
 - [M1 集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 在本机复现了 [#10](https://github.com/bioinfo-truth/fast-transfer/issues/10) 的另一处清理风险。同内容重写后，旧列表与新 HEAD 可具有相同 ETag。当前[回收检查](https://github.com/bioinfo-truth/fast-transfer/blob/3461bba68ada6bcbf617506203e0b1b49c052182/docs/relay-operations.md#完整对象的修改时间核对)要求两个修改时间按整秒一致且都已满保留期，否则保留对象、断点与容量。仍须防止其他写入端在 HEAD 后复用相同键。
 - [两轮只读核查](https://github.com/bioinfo-truth/fast-transfer/blob/3461bba68ada6bcbf617506203e0b1b49c052182/docs/relay-operations.md#自然到期的两轮只读核查)只随操作员包提供。每次查询前独立扣账，核对新旧前缀及范围外对照的完整对象和未完成上传。使用服务端时间，至少间隔 72 小时。观测到缺失后还要核对原始审计，排除人工及其他清理动作。旧探针已回收，仍须先确认账户余量和零额外费用，才能开展新的真实验证。
 - 提交 `3461bba` 在开发服务器通过 804 项禁网测试、36 项回环测试、10 项发布演练和 7 项存储 SDK 模拟测试。解包后复跑其中 274 项中转及操作员测试、12 项 HTTPS 测试和 121 项 Task 测试。三个包独立构建两次，摘要分别一致。两轮采样均使用合成响应。未访问真实 R2，未部署，云端自然过期仍待验证。
+
+### 断流重试前预留收尾操作额度
+
+- [M1 集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 在 [#12](https://github.com/bioinfo-truth/fast-transfer/issues/12) 和 [#11](https://github.com/bioinfo-truth/fast-transfer/issues/11) 中修复了首次准入后、操作余额下降导致共享名额滞留的问题。普通断流重试在查片后按[剩余分片及收尾操作](https://github.com/bioinfo-truth/fast-transfer/blob/9b40bf534ab303a3b5b2761cbd6f9c680bb56c0e/docs/relay-operations.md#断流重试前的操作额度检查)检查整户与项目余额。额度不足或授权即将到期时，已核清的上传保留整窗占用并让出名额。状态保留源站错误和 `last_retry_blocker`，派单时须重新查预算。
+- [#10](https://github.com/bioinfo-truth/fast-transfer/issues/10) 的空上传仍须取消并核实缺失。上传编号缺失、取消响应丢失或前缀冲突时禁止释放。开发服务器使用两份独立清单，四片文件在第二片断流，另一项目先完成。模拟下一账期独立批准后沿用原上传，仅补后三片，长度、SHA-256、MD5 和 gzip 均通过。
+- 提交 `9b40bf5` 通过 815 项禁网测试（含 11 项新增回归）、36 项回环测试、10 项发布演练和 7 项存储 SDK 模拟测试。解包后复跑其中 285 项中转与操作员测试、12 项 HTTPS 测试及 121 项 Task 测试。三个包独立构建两次，摘要逐一相同。未访问真实源站或云端存储，未部署。
