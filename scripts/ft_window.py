@@ -240,13 +240,21 @@ def send(q, key):
 
 
 def sink(q, key, n):
-    base = ROOT / "incoming" / ("r2-" + n)
+    # Both directories must be provisioned on the intended delivery volume.
+    # A missing mount must not silently redirect payloads to the system disk.
+    incoming, deliveries = ROOT / "incoming", ROOT / "deliveries"
+    require(
+        all(not path.is_symlink() and path.is_dir() for path in (incoming, deliveries)),
+        "receiver-layout",
+    )
+    require(incoming.stat().st_dev == deliveries.stat().st_dev, "receiver-filesystem")
+    base = incoming / ("r2-" + n)
     require(not base.is_symlink(), "unsafe")
     base.mkdir(mode=0o700, exist_ok=True)
     require(not any(x.is_symlink() for x in base.iterdir()), "unsafe")
     f = base / "data.part"
     order = base / "windows.json"
-    folder = ROOT / "deliveries" / ("r2-" + n)
+    folder = deliveries / ("r2-" + n)
     dst = folder / validate(q["url"])
     require(not folder.is_symlink() and not dst.is_symlink(), "unsafe")
     with (base / "lock").open("a") as lock:
