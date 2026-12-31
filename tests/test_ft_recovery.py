@@ -66,6 +66,8 @@ class Store:
 
 
 class Recovery(unittest.TestCase):
+    size_a = 130 * dyn.Mi
+
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         for module, attr in [(dyn, "B"), (reserve, "B"), (cli, "A")]:
@@ -74,7 +76,7 @@ class Recovery(unittest.TestCase):
         self.enterContext(patch.object(time, "time", side_effect=lambda: self.now))
         self.enterContext(patch.object(time, "sleep", side_effect=self.advance))
         self.a, self.b = "https://example.org/a", "https://example.org/b"
-        self.sizes = {self.a: 130 * dyn.Mi, self.b: 1024}
+        self.sizes = {self.a: self.size_a, self.b: 1024}
         reserve.reserve_groups(
             {"one": [(self.a, self.sizes[self.a])], "two": [(self.b, self.sizes[self.b])]},
             600000000,
