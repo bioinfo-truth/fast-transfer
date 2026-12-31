@@ -5,6 +5,7 @@ the failed worker's exit and the original 1800-second capability policy.
 Source verification uses only done parts, never a write capability.
 """
 
+from datetime import datetime
 import fcntl
 import hashlib
 import json
@@ -21,7 +22,19 @@ CLOCK_MARGIN = 300
 SAMPLE_GAP = 60
 
 
-def _inventory(store, budget, bucket, key, upload, expected, length, step):
+def _inventory(store, budget, bucket, key, upload, expected, length, step, start, opened):
+    def check_parts(handle):
+        budget.spend(a=1)
+        page = store.list_parts(Bucket=bucket, Key=key, UploadId=handle)
+        require(
+            page.get("IsTruncated") is False
+            and page.get("Key") == key
+            and page.get("UploadId") == handle
+            and (bool(expected) or page.get("Parts", []) == []),
+            "parts-or-incomplete",
+        )
+        require(checked_parts(page.get("Parts", []), length, step) == expected, "prefix-changed")
+
     args = dict(Bucket=bucket, Prefix=key)
     budget.spend(a=1)
     listing = store.list_objects_v2(**args)
@@ -29,6 +42,7 @@ def _inventory(store, budget, bucket, key, upload, expected, length, step):
         listing.get("IsTruncated") is False and listing.get("Contents", []) == [],
         "object-or-incomplete",
     )
+    check_parts(upload)
     budget.spend(a=1)
     listing = store.list_multipart_uploads(**args)
     rows = listing.get("Uploads", [])
@@ -37,22 +51,26 @@ def _inventory(store, budget, bucket, key, upload, expected, length, step):
         and type(rows) is list
         and len(rows) == 1
         and rows[0]["Key"] == key
+        and type(rows[0].get("UploadId")) is str
         and rows[0]["UploadId"],
         "generation-conflict",
     )
-    # Some stores encode the listed ID differently. The original handle must
-    # resolve on this key, and the listed generation must remain stable.
-    budget.spend(a=1)
-    page = store.list_parts(Bucket=bucket, Key=key, UploadId=upload)
+    # Do not infer identity from the opaque listed ID. Require both handles
+    # to be valid for this key, and bind exact initiation time to the journal.
+    row = rows[0]
+    stamp = row.get("Initiated")
     require(
-        page.get("IsTruncated") is False
-        and page.get("Key") == key
-        and page.get("UploadId") == upload
-        and (bool(expected) or page.get("Parts", []) == []),
-        "parts-or-incomplete",
+        isinstance(stamp, datetime)
+        and stamp.utcoffset() is not None
+        and start <= stamp.timestamp() <= opened
+        and row.get("StorageClass") == "STANDARD",
+        "generation-binding",
     )
-    require(checked_parts(page.get("Parts", []), length, step) == expected, "prefix-changed")
-    return hashlib.sha256(rows[0]["UploadId"].encode()).hexdigest()
+    check_parts(row["UploadId"])
+    check_parts(upload)
+    return (stamp.timestamp(), row["StorageClass"]), hashlib.sha256(
+        row["UploadId"].encode()
+    ).hexdigest()
 
 
 def _check_endpoints(d, rpc):
@@ -127,6 +145,28 @@ def park_expired_prefix(job, journal_sha256, *, etags, gate, rpc, client, claim=
     return _park(job, journal_sha256, dict(enumerate(etags, 1)), gate, rpc, client, claim)
 
 
+def _creation_interval(history):
+    # Retries share the original upload. Walk back only over this session's
+    # dispatches and cooldowns, never through a close, abort or another create.
+    i = len(history) - 1
+    while i > 0 and history[i][0] in ("parts-requested", "source-backoff"):
+        i -= 1
+    require(
+        i > 0
+        and history[i][0] == "upload-open"
+        and history[i - 1][0] == "create-intent"
+        and history[i + 1][0] == "parts-requested",
+        "creation-history",
+    )
+    stamps = [event[1] for event in history[i - 1 :]]
+    require(
+        all(type(t) in (int, float) and 0 < t < math.inf for t in stamps)
+        and stamps == sorted(stamps),
+        "creation-history",
+    )
+    return stamps[0], stamps[1], stamps[-1]
+
+
 def _park(job, journal_sha256, expected, gate, rpc, client, claim):
     """Validate one operator-reviewed timeout and return the same MPU to the queue.
 
@@ -188,12 +228,8 @@ def _park(job, journal_sha256, expected, gate, rpc, client, claim):
             and w["inflight"] == [i for i in range(1, count + 1) if str(i) not in seen],
             "prefix-binding" if expected else "not-empty-intent",
         )
-        dispatched = d["history"][-1][1]
-        require(
-            type(dispatched) in (int, float)
-            and 0 < dispatched <= time.time() - CAP_SECONDS - CLOCK_MARGIN,
-            "capability-live",
-        )
+        start, opened, dispatched = _creation_interval(d["history"])
+        require(time.time() >= dispatched + CAP_SECONDS + CLOCK_MARGIN, "capability-live")
         require(gate() is True, "operator-check")
         require(d.get("approval") == (list(claim) if claim is not None else None), "not-reserved")
         budget = dyn.Budget(job, claim=claim)
@@ -213,11 +249,11 @@ def _park(job, journal_sha256, expected, gate, rpc, client, claim):
         if grant.get("scope"):
             require(grant["scope"]["sizes"][job] == meta["size"], "manifest-length")
         require(grant["end"] - time.time() > 1800 + SAMPLE_GAP, "reservation-ending")
-        budget.check(6, 0)
+        budget.check(10, 0)
         store, bucket = client()
         key = "ft206-validation/dynamic-" + job + "-" + str(pos) + ".bin"
-        args = store, budget, bucket, key, w["upload"], expected, length, step
-        first = _inventory(*args)
+        args = store, budget, bucket, key, w["upload"], expected, length, step, start, opened
+        first, first_id = _inventory(*args)
         observed = time.time()
         before = time.monotonic()
         time.sleep(SAMPLE_GAP)
@@ -229,7 +265,7 @@ def _park(job, journal_sha256, expected, gate, rpc, client, claim):
         if expected:
             source_sha = _verify_source_prefix(d, rpc, expected, length, step)
         require(gate() is True and path.read_bytes() == raw, "operator-check")
-        second = _inventory(*args)
+        second, second_id = _inventory(*args)
         require(first == second, "generation-changed")
         require(path.read_bytes() == raw, "journal-changed")
         now = time.time()
@@ -250,7 +286,9 @@ def _park(job, journal_sha256, expected, gate, rpc, client, claim):
                 dispatched=dispatched,
                 requested=w.pop("inflight"),
                 prior_failure=d.pop("failure", None),
-                generation=first,
+                initiated=first[0],
+                storage_class=first[1],
+                listed_id_digests=[first_id, second_id],
             )
         )
         evidence = d["reconciliations"][-1]

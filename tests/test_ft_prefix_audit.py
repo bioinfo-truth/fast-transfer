@@ -1,5 +1,6 @@
 """Restart after a partial upload with an unknown worker outcome, using local bytes."""
 
+from datetime import datetime, timezone
 import gzip
 import hashlib
 import json
@@ -28,8 +29,27 @@ class PrefixAudit(unittest.TestCase):
         self.cloud.list_objects_v2 = Mock(return_value=dict(IsTruncated=False))
         original = self.cloud.list_parts
 
+        self.opened = datetime.fromtimestamp(env.now, timezone.utc)
+        self.listed = ["alias-1", "alias-2"]
+
+        def upload_listing(Bucket, Prefix):
+            return dict(
+                IsTruncated=False,
+                Uploads=[
+                    dict(
+                        Key=Prefix,
+                        UploadId=self.listed.pop(0),
+                        Initiated=self.opened,
+                        StorageClass="STANDARD",
+                    )
+                ],
+            )
+
+        self.cloud.list_multipart_uploads = Mock(side_effect=upload_listing)
+
         def inventory(**kw):
-            return dict(original(**kw), UploadId=kw["UploadId"])
+            page = original(**dict(kw, UploadId=kw["Key"]))
+            return dict(page, UploadId=kw["UploadId"])
 
         self.cloud.list_parts = Mock(side_effect=inventory)
 
@@ -95,6 +115,7 @@ class PrefixAudit(unittest.TestCase):
         self.cloud.list_parts.reset_mock()
 
     def park(self, **kw):
+        self.listed = ["alias-1", "alias-2"]
         args = dict(
             etags=self.tags,
             gate=self.gate,
@@ -124,12 +145,15 @@ class PrefixAudit(unittest.TestCase):
         self.assertEqual(
             result, dict(offset=0, retained=len(env.files[env.first]), verified_parts=1)
         )
-        self.assertEqual(self.cloud.list_parts.call_count, 2)
+        self.assertEqual(
+            [c.kwargs["UploadId"] for c in self.cloud.list_parts.call_args_list],
+            [self.key, "alias-1", self.key, self.key, "alias-2", self.key],
+        )
         after = self.ledger()
         self.assertIsNone(after["active"])
         self.assertEqual(after["peak"] + result["retained"], before["peak"])
-        self.assertEqual(after["a"], before["a"] - 6)
-        self.assertEqual(after["projects"]["alpha"]["a"], before["projects"]["alpha"]["a"] - 6)
+        self.assertEqual(after["a"], before["a"] - 10)
+        self.assertEqual(after["projects"]["alpha"]["a"], before["projects"]["alpha"]["a"] - 10)
         self.assertEqual(after["projects"]["beta"], before["projects"]["beta"])
         record = json.loads(self.path.read_bytes())
         self.assertEqual(record["pos"], 0)
@@ -138,6 +162,8 @@ class PrefixAudit(unittest.TestCase):
             evidence["source_sha256"], hashlib.sha256(env.parts[self.key][1]).hexdigest()
         )
         self.assertEqual(evidence["requested"], [1, 2])
+        self.assertEqual(len(set(evidence["listed_id_digests"])), 2)
+        self.assertEqual(record["window"]["upload"], self.key)
         self.assertEqual(evidence["parts"], {"1": self.tags[0]})
         self.assertEqual(env.submit(env.second)["state"], "complete")
         done = env.submit(env.first)
@@ -313,6 +339,35 @@ class PrefixAudit(unittest.TestCase):
         self.path.write_bytes(self.raw)
         self.digest = hashlib.sha256(self.raw).hexdigest()
         with self.assertRaisesRegex(InputProblem, "unresolved"):
+            self.park()
+        self.client.assert_not_called()
+        self.assert_fenced()
+
+    def test_alias_with_different_content_does_not_authorize_resume(self):
+        self.partial()
+        original = self.cloud.list_parts.side_effect
+
+        def conflicting(**kw):
+            page = original(**kw)
+            if kw["UploadId"] == "alias-2":
+                page["Parts"] = [dict(self.rows[1], ETag='"' + "f" * 32 + '"')]
+            return page
+
+        self.cloud.list_parts.side_effect = conflicting
+        before = self.ledger()
+        with self.assertRaisesRegex(InputProblem, "prefix-changed"):
+            self.park()
+        self.assert_fenced()
+        self.assertEqual(self.ledger()["a"], before["a"] - 9)
+
+    def test_retry_cannot_borrow_creation_time_across_a_closed_window(self):
+        self.partial()
+        record = json.loads(self.raw)
+        record["history"].insert(-1, ["window-closed", record["history"][-1][1]])
+        self.raw = json.dumps(record).encode()
+        self.path.write_bytes(self.raw)
+        self.digest = hashlib.sha256(self.raw).hexdigest()
+        with self.assertRaisesRegex(InputProblem, "creation-history"):
             self.park()
         self.client.assert_not_called()
         self.assert_fenced()
