@@ -371,3 +371,14 @@ class PrefixAudit(unittest.TestCase):
             self.park()
         self.client.assert_not_called()
         self.assert_fenced()
+
+    def test_missing_audited_part_is_a_conflict_before_reclaim(self):
+        self.partial()
+        self.park()
+        before = self.ledger()["retained"]
+        self.rows.clear()
+        with self.assertRaisesRegex(InputProblem, "part-changed"):
+            self.env.submit(self.env.first)
+        self.assertEqual(self.ledger()["retained"], before)
+        self.assertIsNone(self.ledger()["active"])
+        self.assertEqual(self.cloud.puts, [(self.key, 1)])

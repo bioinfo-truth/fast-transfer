@@ -15,7 +15,7 @@ sys.path[:0] = [
 ]
 from ft_public_worker import save, identity, require, InputProblem
 from ft_account import authorized
-from ft_recovery import checked_parts, creation_interval
+from ft_recovery import checked_parts, creation_interval, check_parked_parts
 from ft_dynamic import B, check_window_object, require_period
 
 DAY = 86400
@@ -75,7 +75,7 @@ def listing(s, b, prefix):
     return out
 
 
-def upload_hold(s, scope, item, journal, cutoff):
+def upload_hold(s, scope, item, journal, cutoff, parked):
     """Return a reason to preserve the upload, or None after proving ownership and age."""
     if not journal:
         return "unbound"
@@ -130,6 +130,11 @@ def upload_hold(s, scope, item, journal, cutoff):
                 return "unbound"
             if modified.timestamp() > cutoff:
                 return "young"
+    if parked or window.get("audited_empty") or "audited_prefix" in window:
+        try:
+            check_parked_parts(journal, expected)
+        except InputProblem:
+            return "unbound"
     known = {str(i): tag for i, tag in expected.items()}
     if not seen.items() <= known.items():
         return "unbound"
@@ -140,7 +145,7 @@ def upload_hold(s, scope, item, journal, cutoff):
     return None
 
 
-def reconcile(s, b, key, window, now, ttl, *, journal=None):
+def reconcile(s, b, key, window, now, ttl, *, journal=None, parked=False):
     scope = dict(Bucket=b, Key=key)
     rows = listing(s, b, key).get(key, [])
     require(len(rows) <= 1, "multiple-generations")
@@ -160,7 +165,7 @@ def reconcile(s, b, key, window, now, ttl, *, journal=None):
         if not window.get("upload"):
             return "unbound"
         uid = window["upload"]
-        hold = upload_hold(s, scope, item, journal, now - ttl)
+        hold = upload_hold(s, scope, item, journal, now - ttl, parked)
         if hold:
             return hold
         s.abort_multipart_upload(**scope, UploadId=uid)
@@ -239,7 +244,13 @@ def clean(base, n, keys, now, get):
             active = key == current
             ttl = retention if active and w.get("upload") else max(retention, 3 * DAY)
             result = reconcile(
-                *get(), key, w if active else None, now, ttl, journal=d if active else None
+                *get(),
+                key,
+                w if active else None,
+                now,
+                ttl,
+                journal=d if active else None,
+                parked=bool(retained),
             )
             if result in ("young", "unbound"):
                 if result == "unbound":

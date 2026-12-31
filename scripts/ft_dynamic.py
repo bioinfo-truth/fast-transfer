@@ -21,7 +21,7 @@ from ft_recovery import (
     confirm_empty_abort,
     part_inventory,
     prefix_length,
-    prefix_proof,
+    check_parked_parts,
     release_after_failure,
     reconcile_expiry,
     verify_checkpoint,
@@ -401,18 +401,6 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                 up = dict(k, UploadId=w["upload"])
                 if "parts" not in w:
                     seen = part_inventory(s, budget, up, length, spec["step"])
-                    # A part arriving after the two empty observations means
-                    # another writer may still exist. Keep the parked charge.
-                    if w.get("audited_empty"):
-                        require(not seen, "late-part")
-
-                    if "audited_prefix" in w:
-                        require(
-                            prefix_proof(d, seen) == w["audited_prefix"]
-                            and w["seen"] == {str(i): tag for i, tag in seen.items()},
-                            "late-part",
-                        )
-
                     original_length = length
                     selected = w.get("prefix_proof") or proof
                     if selected:
@@ -424,6 +412,9 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                         remaining = meta["size"] - pos - length
                         count = math.ceil(remaining / (32 * Mi))
                         budget.check(9 * (count + 1), 7 * (count + 1))
+
+                    if n in retained or w.get("audited_empty") or "audited_prefix" in w:
+                        check_parked_parts(d, seen)
 
                     def defer():
                         if n in retained:

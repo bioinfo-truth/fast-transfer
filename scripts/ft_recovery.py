@@ -155,6 +155,18 @@ def checked_parts(rows, length, step):
     return parts
 
 
+def check_parked_parts(d, parts):
+    """No writer may add, replace or drop parts after the order yielded its slot."""
+    window = d["window"]
+    previous = window.get("seen", {})
+    current = {str(i): tag for i, tag in parts.items()}
+    require(not window.get("audited_empty") or not parts, "late-part")
+    require(current.keys() <= previous.keys(), "late-part")
+    require(current == previous, "part-changed")
+    if "audited_prefix" in window:
+        require(prefix_proof(d, parts) == window["audited_prefix"], "retained-binding")
+
+
 def verify_checkpoint(d, ask):
     """Require a byte-level receipt from the last committed window."""
     pos = d["pos"]

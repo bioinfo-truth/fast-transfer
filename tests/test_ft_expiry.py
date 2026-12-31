@@ -381,3 +381,25 @@ class Expiry(unittest.TestCase):
             self.sweep()
         self.assertEqual(self.ledger()["active"], self.job)
         self.assertTrue(self.cloud.objects)
+
+    def test_late_dated_part_blocks_both_dispatch_and_periodic_abort(self):
+        # Allow two retention intervals plus the full 30-minute capability lifetime.
+        self.env.snapshot["valid_until"] += 3600
+        self.park_upload()
+        parts = self.cloud.uploads[self.key][1]
+        parts[2] = dict(
+            PartNumber=2,
+            Size=len(self.env.files[self.env.first]) - parts[1]["Size"],
+            LastModified=self.created,
+            ETag='"' + "c" * 32 + '"',
+        )
+        retained = self.ledger()["retained"]
+        with self.assertRaisesRegex(InputProblem, "late-part"):
+            self.env.submit(self.env.first)
+        self.age()
+        self.sweep()
+        self.assertFalse(self.cloud.aborts)
+        self.assertEqual(self.ledger()["retained"], retained)
+        self.assertIsNone(self.ledger()["active"])
+        self.assertEqual(self.state()["failure"]["reason"], "late-part")
+        self.assertEqual(self.env.submit(self.env.second)["state"], "complete")
