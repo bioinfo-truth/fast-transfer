@@ -4,6 +4,8 @@
 
 ## 科研下载客户端首版
 
+**当前围绕 MVP 逐步交付功能。** 暂缓集中梳理新需求，沿用已确认的首版目标。随功能开发和验证按需处理未决细节。具体工作沿用现有 GitHub Issues 跟踪。
+
 **已确认采用[方案 B](https://github.com/bioinfo-truth/fast-transfer/wiki/First-Release#首发范围)。** 首发包括自动加速、断点续传、校验和可靠清理，提供 CLI、全屏 TUI、Web 控制台、JSON 输出及 MCP 接口，支持跨平台单文件、SSH 自动部署和 Docker Compose。多节点调度、实验室团队权限与官方托管服务安排在后续版本。
 
 [首版平台与设备角色](https://github.com/bioinfo-truth/fast-transfer/wiki/First-Release#首版平台与设备角色)已确定。Linux x86_64、Linux ARM64、Windows、macOS（仅 Apple Silicon）和 NAS（Docker）均纳入下载、远程管理和常驻服务的验收范围。中转节点仅覆盖 Linux x86_64 和 Linux ARM64。
