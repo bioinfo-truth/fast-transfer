@@ -96,6 +96,30 @@ class ProtocolTests(unittest.TestCase):
         self.transport.commit_new(session)
         return session
 
+    def test_conservative_decimal_account_caps_are_applied_to_actual_part_length(self):
+        for tier, ceiling, block in ((0, 4, 4), (1, 10, 16), (2, 20, 32)):
+            with self.subTest(tier=tier):
+                self.http.fault = lambda req, obj: dict(obj, vip_type=tier) if 'vip_type' in obj else obj
+                facts = self.transport.probe()
+                self.assertFalse(facts['live_verified'])
+                part = block*1000**2
+                size = ceiling*1000**3
+                self.transport.limits = TransferLimits(max(4*1024**2, part), 21*1000**3, 1024)
+                self.transport.check_upload_limits(part)
+                if tier:
+                    self.transport.check_upload_limits(size)
+                    with self.assertRaisesRegex(StageFailure, 'quota_insufficient'):
+                        self.transport.check_upload_limits(size+1)
+                self.transport.limits = TransferLimits(max(4*1024**2, part+1), 21*1000**3, 1024)
+                with self.assertRaisesRegex(StageFailure, 'account_limits_unknown'):
+                    self.transport.check_upload_limits(part+1)
+        self.assertTrue(all(r.method == 'GET' for r in self.http.calls))
+
+    def test_invalid_transfer_sizes(self):
+        for size in (0, -1, True, 1.0, None):
+            with self.subTest(size=size), self.assertRaisesRegex(StageFailure, 'invalid_transfer_limits'):
+                LIMITS.validate(size)
+
     def test_documented_sequence_encoding_and_full_stream(self):
         self.commit()
         self.assertEqual(b''.join(self.transport.readback(TARGET, 3)), self.http.data)

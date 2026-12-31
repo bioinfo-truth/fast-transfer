@@ -20,7 +20,9 @@ TRANSIENT = frozenset(
         "IncompleteRead",
     }
 )
-SEND_TRANSIENT = frozenset({"short-source", "source-connection", "ConnectionRefusedError"})
+SEND_TRANSIENT = frozenset(
+    {"short-source", "source-connection", "ConnectionRefusedError", "source-space"}
+)
 # Only definitive read-side rejections qualify. Ambiguous writes and
 # conflicting storage inventories must stay fenced for reconciliation.
 SOURCE_HOLD = frozenset(
@@ -39,6 +41,8 @@ COOLDOWN = 300
 
 
 def failure_class(reason):
+    if reason in ("source-space", "receiver-space"):
+        return "capacity"
     if reason == "short-source" or reason == "IncompleteRead":
         return "source-truncated"
     if reason in TRANSIENT:
@@ -75,7 +79,7 @@ def source_retry(d, log, reason, *, exhausted=None):
     if attempt > len(DELAYS) + 1:
         # A new scheduling cycle starts only after the persisted cooldown.
         attempt = 1
-    final = attempt > len(DELAYS)
+    final = reason == "source-space" or attempt > len(DELAYS)
     delay = COOLDOWN if final else DELAYS[attempt - 1]
     d["retry"] = dict(
         reason=reason, category=failure_class(reason), attempt=attempt, at=time.time() + delay
@@ -124,6 +128,20 @@ def validate_resume(d, ask, seen):
     require(room["offset"] == pos and room["space"] >= meta["size"] - pos, "105-space-or-offset")
 
 
+def park_window(d, budget, length, **binding):
+    """Charge a paused window even while another order uses the slot."""
+    w = d["window"]
+    require(
+        budget.d.get("active") == d["n"] and d["n"] not in budget.d.get("retained", {}),
+        "retained-binding",
+    )
+    budget.d.setdefault("gross_peak", budget.d["peak"])
+    budget.d["peak"] -= length
+    budget.d.setdefault("retained", {})[d["n"]] = dict(
+        offset=d["pos"], nonce=w["nonce"], bytes=length, **binding
+    )
+
+
 def release_after_failure(d, log, budget, s, up, head, length, step):
     """The source worker has returned a definite failure, with no PUT pending."""
     event = "source-blocked" if d.get("failure") else "source-backoff"
@@ -135,11 +153,7 @@ def release_after_failure(d, log, budget, s, up, head, length, step):
         # parts, until its owner reclaims it or cleanup confirms absence.
         w["seen"] = {str(i): tag for i, tag in seen.items()}
         log(event)
-        budget.d.setdefault("gross_peak", budget.d["peak"])
-        budget.d["peak"] -= length
-        budget.d.setdefault("retained", {})[d["n"]] = dict(
-            offset=d["pos"], nonce=w["nonce"], bytes=length
-        )
+        park_window(d, budget, length)
     else:
         budget.check(1, 1)
         # Journal the intent before a potentially lost abort response. Never

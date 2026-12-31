@@ -32,6 +32,27 @@ class PartRetryTests(unittest.TestCase):
     def retry(self,part=0,**kw):
         return retry_unknown_part(self.task,self.factory,fixture.ACCOUNT,part,
             approved_task_spec_sha256=self.task.view()['task_spec_sha256'],**kw)
+    def test_retry_checks_saved_part_indices_before_backend_access(self):
+        self.lose_part_response()
+        with self.task.locked() as db, db:
+            row = db.execute("SELECT receipt FROM operations WHERE operation='precreate'").fetchone()
+            receipt = dict(json.loads(row[0]), required=[False, 1])
+            db.execute("UPDATE operations SET receipt=? WHERE operation='precreate'", (json.dumps(receipt),))
+        before = self.factory_calls
+        with self.assertRaisesRegex(StageFailure, 'task_upload_state_invalid'):
+            self.retry()
+        self.assertEqual(self.factory_calls, before)
+
+    def test_quota_loss_prevents_replay_without_spending_attempt(self):
+        self.lose_part_response()
+        self.cloud.free = len(self.data['fixture.fna'])-1
+        with self.assertRaisesRegex(StageFailure, 'quota_insufficient'):
+            self.retry()
+        self.assertEqual(self.count('part:0'), 1)
+        self.cloud.free += 1
+        self.assertEqual(self.retry()['status'], 'part_retry_confirmed')
+        self.assertEqual(self.count('part:0'), 2)
+
     def test_one_replay_preserves_original_unknown_then_normal_resume(self):
         self.lose_part_response();sessions=list(self.cloud.sessions)
         result=self.retry();self.assertEqual(result['status'],'part_retry_confirmed')

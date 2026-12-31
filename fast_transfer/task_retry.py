@@ -7,7 +7,7 @@ import re
 import time
 
 from .task import encoded, read_json, MAX_RECEIPT
-from .task_upload import TaskProtocol, UploadContext, METADATA_CAP, _operation, request_fingerprint
+from .task_upload import TaskProtocol, UploadContext, METADATA_CAP, _operation, request_fingerprint, check_saved_session
 from .space import BackendNeeds, SpaceGuard
 from .upload_stage import TransferControl, TransferLimits, open_regular, source_identity, file_stamp
 from .baidu_http import fail
@@ -51,9 +51,8 @@ def retry_unknown_part(task, factory, account_sha256, part, *, approved_task_spe
             pre=_operation(db,index,'precreate');directory=_operation(db,0,'directory')
             if pre is None or directory is None or pre['outcome']!='confirmed' or directory['outcome']!='confirmed':fail('task_upload_state_invalid')
             session_receipt=read_json(pre['receipt']);directory_receipt=read_json(directory['receipt'])
-            if (session_receipt['path']!=target or session_receipt['size']!=entry['size']
-                    or session_receipt['hashes']!=blocks or part not in session_receipt['required']
-                    or session_receipt['directory_id']!=directory_receipt['fs_id']):fail('task_upload_state_invalid')
+            check_saved_session(session_receipt, target, entry['size'], blocks,
+                                directory_receipt['fs_id'], retry_part=part)
             limits=TransferLimits(settings['part_bytes'],settings['max_file_bytes'],1024);limits.validate(entry['size'])
             try:
                 protocol=factory(target,identity,limits,settings['app_name'])
@@ -63,13 +62,13 @@ def retry_unknown_part(task, factory, account_sha256, part, *, approved_task_spe
                 if protocol.kind=='official-api':
                     grant=protocol.client.grant;grant.check(target)
                     if grant.account_sha256!=account_sha256 or grant.source_sha256!=identity['sha256']:fail('task_retry_scope_invalid')
-                facts=protocol.probe()
-                if min(entry['size'],limits.part_bytes)>facts['documented_part_bytes']:fail('protocol_account_limits_unknown')
+                protocol.probe()
+                protocol.check_upload_limits(entry['size'])
                 if protocol.request_encoder.available_memory()<protocol.request_encoder.memory_admission_bytes(limits.part_bytes)+128*1024**2:fail('sdk_codec_memory_budget')
                 protocol.directory_id=directory_receipt['fs_id']
                 if directory_receipt['path']!=protocol.directory:fail('task_upload_state_invalid')
                 protocol.verify_directory();protocol.reserved=True
-                session=protocol.restore_session(session_receipt)
+                session=protocol.restore_session(session_receipt,entry['size'],blocks)
                 size=min(limits.part_bytes,entry['size']-part*limits.part_bytes)
                 source.seek(part*limits.part_bytes);data=source.read(size)
                 if file_stamp(source)!=stamp:fail('source_changed')
