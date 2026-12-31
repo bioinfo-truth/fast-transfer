@@ -24,7 +24,7 @@ SCRIPTS = (
     "ft_url",
     "ft_window",
 )
-OPERATOR_FILES = ("scripts/ft_reconcile_empty.py",)
+OPERATOR_FILES = ("scripts/ft_reconcile_empty.py", "scripts/ft_lifecycle_audit.py")
 FILES = (
     *(f"scripts/{name}.py" for name in SCRIPTS),
     *(f"fast_transfer/{name}.py" for name in ("__init__", "intake", "safe_http")),

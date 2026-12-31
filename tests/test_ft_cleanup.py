@@ -25,7 +25,8 @@ class Cleanup(unittest.TestCase):
         self.s.list_objects_v2.return_value = {"IsTruncated": False, "Contents": [self.row]}
         self.s.list_multipart_uploads.return_value = {"IsTruncated": False}
         self.s.head_object.return_value = dict(
-            Metadata={"session": "a" * 32}, ETag="tag", ContentLength=5
+            Metadata={"session": "a" * 32}, ETag="tag", ContentLength=5,
+            LastModified=self.row["LastModified"],
         )
         gc.save(
             self.path,
@@ -73,6 +74,7 @@ class Cleanup(unittest.TestCase):
             self.row["LastModified"] = datetime.fromtimestamp(self.now - gc.DAY, timezone.utc)
             self.clean()
             self.s.delete_object.assert_not_called()
+            self.s.head_object.return_value["LastModified"] = self.row["LastModified"]
             self.now += gc.DAY + 1
             self.s.list_objects_v2.side_effect = [
                 {"IsTruncated": False, "Contents": [self.row]},
@@ -99,6 +101,7 @@ class Cleanup(unittest.TestCase):
         )
         os.utime(self.base / "inventory.timestamp", (t, t))
         self.row["LastModified"] = datetime.fromtimestamp(t, timezone.utc)
+        self.s.head_object.return_value["LastModified"] = self.row["LastModified"]
         state = json.loads(self.path.read_bytes())
         state["history"][-1][1] = t
         gc.save(self.path, state)
@@ -122,6 +125,45 @@ class Cleanup(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "invalid-pause-retention"):
                     gc.sweep(self.base, connect, self.now, daily=True)
         connect.assert_not_called()
+
+    def test_recent_identical_rewrite_after_listing_keeps_slot_and_checkpoint(self):
+        ledger = self.base / "allowance.json"
+        gc.save(ledger, dict(jobs=[self.n], active=self.n))
+        original = self.path.read_bytes()
+        fresh = datetime.fromtimestamp(self.now - 1, timezone.utc)
+        self.s.head_object.return_value["LastModified"] = fresh
+        self.s.list_objects_v2.side_effect = [
+            {"IsTruncated": False, "Contents": [self.row]}, {"IsTruncated": False}
+        ]
+        self.clean()
+        self.s.delete_object.assert_not_called()
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(json.loads(ledger.read_bytes())["active"], self.n)
+        self.row["LastModified"] = fresh
+        self.now += gc.DAY
+        self.s.list_objects_v2.side_effect = [
+            {"IsTruncated": False, "Contents": [self.row]}, {"IsTruncated": False}
+        ]
+        self.clean()
+        self.s.delete_object.assert_called_once_with(Bucket="b", Key=self.key, IfMatch="tag")
+        self.assertIsNone(json.loads(ledger.read_bytes())["active"])
+        self.assertEqual(json.loads(self.path.read_bytes())["event"], "relay-expired")
+
+    def test_unverifiable_object_age_never_authorizes_deletion(self):
+        old = self.row["LastModified"]
+        original = self.path.read_bytes()
+        head = self.s.head_object.return_value
+        for target in (head, self.row):
+            for stamp in (None, old.replace(tzinfo=None), datetime.fromtimestamp(100, timezone.utc)):
+                with self.subTest(head=target is head, stamp=stamp):
+                    if stamp is None:
+                        target.pop("LastModified")
+                    else:
+                        target["LastModified"] = stamp
+                    self.clean()
+                    self.s.delete_object.assert_not_called()
+                    self.assertEqual(self.path.read_bytes(), original)
+                    target["LastModified"] = old
 
     def test_other_session(self):
         self.s.head_object.return_value["Metadata"]["session"] = "b" * 32

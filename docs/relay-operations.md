@@ -190,6 +190,17 @@ env -i PATH=/usr/bin:/bin /usr/bin/python3 -ISB tests/support/run_workflow_isola
 
 控制器在交给接收端前把首次核对的 ETag 写入窗口断点。恢复和过期清理均核对原对象键、会话、断点长度和已记录的 ETag。旧断点没有 ETag 时，仍须核对会话和长度。清理时还要核对列举结果和 HEAD，仅允许单个有效 ETag 作为 If-Match 条件。账户模式还要核对项目、请求身份、清单摘要和文件长度。接收端空间不足而保留的完整对象须同时匹配账本里的 ETag 和字节数。
 
+### 完整对象的修改时间核对
+
+本机复现了同内容重写的风险。列表显示旧对象，HEAD 仍返回相同会话、长度和 ETag，但修改时间已刷新。旧版会发出条件删除。当前版本要求列表和 HEAD 的 `LastModified` 都有时区、都满保留期，且按整秒对齐后一致。列表可包含毫秒。证据不足时保留原对象、检查点和账本占用。时间核对只覆盖 HEAD 返回时的状态，删除仍使用 `If-Match`，不能发现 HEAD 之后使用相同 ETag 的重写。仍须持有原任务锁与窗口锁，专用键不能由其他写入端复用。
+
+以下 124 项隔离测试覆盖清理、接收断点、预算、存储和中断恢复。
+
+```sh
+env -i PATH=/usr/bin:/bin /usr/bin/python3 -ISB tests/support/run_workflow_isolated.py \
+  test_ft_cleanup test_ft_expiry test_ft_inventory test_ft_storage test_ft_recovery test_ft_park_recovery
+```
+
 ### 定时清理与断点恢复
 
 - 清理未完成上传前核对 Standard 类型、对象键、原上传编号和完整分片清单。列举编号与创建编号不同时，还要确认创建时间位于原任务的创建意图和回执之间，依次用原编号、列举编号、原编号查分片，三次结果必须一致。只用原编号取消上传。确认过的分片必须仍在清单内且长度和摘要一致。
@@ -252,6 +263,42 @@ SDK 用例使用合成配置，在发送请求前返回模拟 XML，覆盖两种
 ### 云端生命周期核查
 
 在云端保留其他规则，分别为新旧中转**专用前缀**核对两项动作，即 3 天后过期完整对象、3 天后终止未完成上传。禁止将规则扩大到全桶。核实范围时记录匹配的规则和过期响应头，再在自然到期后分别检查已批准的对象探针、分片探针和范围外对照。模拟时间、手动删除及仅有响应头均不能证明自然到期回收。探针也须有单独的预算和归属记录。
+
+### 自然到期的两轮只读核查
+
+操作员包中的 `ft_lifecycle_audit.observe` 只对已批准且已建立的微型合成探针采样。常规中转包和定时器都不加载该模块。它不创建或清理探针，不更改生命周期，不接收凭据，也不主动连接存储。当前只完成本机模拟。未核实账户剩余额度和零额外费用前，不得发起真实探针或读取。
+
+**准备记录**。由受信调用方核对账户、桶、规则、审批和单独预算。保留原始创建回执、服务端时间及完整操作审计。新旧规则必须各自覆盖完整对象过期和未完成上传终止，范围外对照须不受两条规则影响。验证期间排除定时任务、手工清理和其他写入端对探针的操作。
+
+- 私有 `plan` 包含 `bucket`、32 位小写十六进制随机 `run` 和 `samples`。后者只有 `window`、`legacy`、`control` 三行，分别对应新旧规则及范围外对照。每行含互不覆盖的 `prefix`、期望响应头中的 `rule`（对照为 `None`）、完整对象的 `object_etag`、原上传编号 `upload_id` 和首片 `part_etag`。ETag 保留回执中的引号。
+- 每组使用 `prefix + "lifecycle-probe-" + run + "/"` 作为专用子前缀，后接 `object` 或 `multipart`。前者为带 `probe=run` 元数据的 1 字节 Standard 对象。后者为只上传了第 1 片、该片为 1 字节的 Standard 未完成上传。若平台不接受此形态，停止核查。仅设计了这种合成数据的验收，不得改用订单键。
+- 仅在受信控制端将同一提交的操作员和常规包的 `scripts/` 加入模块路径。传入已核对端点和桶的 SDK 客户端，禁用自动重试。调用方须在每次 `charge(a=..., b=...)` 中复查授权、账期和单独预算，持锁预扣本次操作并持久化成功后才返回 `True`。失败请求不退回。两轮常规核查共 18 次 A 类、6 次 B 类读取。列举编号不同时另用列举编号和原编号各复查一次，最多再计 8 次 A 类。创建、占用、额外核查与最终清理另计。该估算只用于本地调用预算，不能据此推断实际账单。
+
+**调用约定**。两个阶段各运行一次。参数 `approval` 来自独立审批保存的 `audit.digest(plan)`。持久化第一轮结果并在独立可信记录中保存其摘要 `baseline_pin`。不得用待核查的输入现场重算审批或基线摘要来替代原记录。
+
+```python
+import ft_lifecycle_audit as audit
+
+baseline = audit.observe(client, bucket, plan, approved_sha256=approval, charge=charge)
+```
+
+第一轮核对列表、HEAD、原编号的分片和时间。完整对象的过期响应头须匹配预期规则，过期时间与修改时间按整秒相差 72 小时。必须保留服务端日期。等待到 `baseline["check_after"]`（Unix 秒），至少经过三天，并确认没有其他清理动作，再使用保存的记录执行第二轮。
+
+```python
+result = audit.observe(client, bucket, plan, approved_sha256=approval, charge=charge,
+                       baseline=baseline, baseline_sha256=baseline_pin)
+```
+
+第二轮要求范围内两种列表均完整且为空，原对象 HEAD 明确返回 404，原上传查片明确返回 `NoSuchUpload`。对照对象和分片须仍与基线一致。发现分页、权限或网络错误、记录变化、时间不足或残留时停止，保留现场。任何失败都不能作为到期回收证明。
+
+`absence-observed` 表示范围内已观察到缺失且对照仍在。返回值保留 `natural_expiry_verified=False`。还需复核真实来源、原始时间、规则快照和操作审计，排除人工或其他自动清理，才可验收自然过期。核查结束后仅按原授权清理自建探针。不得公开私有计划、桶名、上传编号或请求日志。
+
+**本机复现**。11 项禁网测试覆盖两轮采样、错误编号、提前核查、对照变化和预算中断。另用固定 SDK 和发送前拦截的合成 XML / HTTP 响应运行 7 项存储测试，包含两轮读取、不同编号的分片和条件删除。无需真实存储凭据。
+
+```sh
+env -i PATH=/usr/bin:/bin /usr/bin/python3 -ISB tests/support/run_workflow_isolated.py test_ft_lifecycle_audit
+env -i PATH=/usr/bin:/bin /usr/bin/python3 -ISB tests/support/rehearse_storage_api.py "$STORAGE_SDK_DIR"
+```
 
 ## 多组共用一个执行名额
 

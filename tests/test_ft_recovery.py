@@ -53,7 +53,8 @@ class Store:
         metadata, parts = self.uploads.pop(Key)
         assert list(parts) == [p["PartNumber"] for p in MultipartUpload["Parts"]]
         self.objects[Key] = dict(
-            Metadata=metadata, ETag="version", ContentLength=sum(p["Size"] for p in parts.values())
+            Metadata=metadata, ETag="version", ContentLength=sum(p["Size"] for p in parts.values()),
+            LastModified=datetime.fromtimestamp(time.time(), timezone.utc),
         )
 
     def delete_object(self, Key, IfMatch, **kw):

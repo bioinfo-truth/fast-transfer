@@ -218,10 +218,22 @@ def reconcile(s, b, key, window, now, ttl, *, journal=None, parked=False):
         s.abort_multipart_upload(**scope, UploadId=uid)
         action = "aborted"
     else:
-        if now - item["LastModified"].timestamp() < ttl:
+        listed = item.get("LastModified")
+        if not isinstance(listed, datetime) or listed.utcoffset() is None:
+            return "unbound"
+        if now - listed.timestamp() < ttl:
             return "young"
         h = s.head_object(**scope)
         check_window_object(window, h)
+        # An identical rewrite can retain the same ETag. HEAD dates have
+        # whole-second precision, while the listing may include subseconds.
+        latest = h.get("LastModified")
+        if not isinstance(latest, datetime) or latest.utcoffset() is None:
+            return "unbound"
+        if now - latest.timestamp() < ttl:
+            return "young"
+        if listed.replace(microsecond=0) != latest.replace(microsecond=0):
+            return "unbound"
         require(
             type(item["Size"]) is int
             and h["ETag"] == item["ETag"]

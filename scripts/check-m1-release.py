@@ -58,9 +58,13 @@ def suite(root, *args):
 
 
 def storage_sdk_suite(root, sdk):
-    """Load the verified relay payload plus an isolated, synthetic S3 transport."""
+    """Exercise both verified release payloads under an isolated synthetic S3 transport."""
     stage = root.parent / "storage-test"
     shutil.copytree(root.parent / "extracted" / "release", stage)
+    # Merge only in this disposable test directory. The relay itself must
+    # never have the operator's probe reader on its import path.
+    module = "scripts/ft_lifecycle_audit.py"
+    shutil.copyfile(root.parent / "extracted" / "operator" / module, stage / module)
     harness = "tests/support/rehearse_storage_api.py"
     (stage / harness).parent.mkdir(parents=True)
     for script in (ISOLATED, harness):

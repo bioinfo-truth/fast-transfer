@@ -199,6 +199,7 @@ class Rehearsal(fixtures.RelayFixture):
     def test_operator_is_separate_and_not_a_relay_release(self):
         self.switch("candidate")
         self.assertFalse((self.current / "scripts/ft_reconcile_empty.py").exists())
+        self.assertFalse((self.current / "scripts/ft_lifecycle_audit.py").exists())
         command(
             sys.executable,
             "-ISB",
@@ -210,7 +211,7 @@ class Rehearsal(fixtures.RelayFixture):
         )
         module = json.loads((self.operator / "release.json").read_bytes())
         self.assertEqual(module["revision"], self.revision)
-        self.assertEqual(set(module["files"]), {"scripts/ft_reconcile_empty.py"})
+        self.assertEqual(set(module["files"]), {"scripts/ft_reconcile_empty.py", "scripts/ft_lifecycle_audit.py"})
         with self.assertRaises(subprocess.CalledProcessError):
             command(
                 sys.executable,
@@ -239,10 +240,10 @@ tests = unittest.defaultTestLoader.loadTestsFromNames(sys.argv[5:])
 result = unittest.TextTestRunner().run(tests)
 for name, module in list(sys.modules.items()):
     if name.startswith(("ft_", "scripts.ft_", "fast_transfer.")):
-        expected = operator if name == "ft_reconcile_empty" and audit else payload
+        expected = operator if name in ("ft_reconcile_empty", "ft_lifecycle_audit") and audit else payload
         if not Path(module.__file__).resolve().is_relative_to(expected):
             raise SystemExit("unexpected-import")
-if ("ft_reconcile_empty" in sys.modules) != audit:
+if any((name in sys.modules) != audit for name in ("ft_reconcile_empty", "ft_lifecycle_audit")):
     raise SystemExit("operator-import")
 if result.testsRun == 0 or result.skipped or not result.wasSuccessful():
     raise SystemExit("packaged-regression")
