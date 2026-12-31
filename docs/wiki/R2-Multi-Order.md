@@ -431,3 +431,9 @@ GTDB R232 生产验收的 12 个官方分卷均已经百度网盘写入 NAS，�
 针对 [#12](https://github.com/bioinfo-truth/fast-transfer/issues/12) 的一份故障文件，将已授权清单与 [ENA 文件报告](https://www.ebi.ac.uk/ena/portal/api/swagger-ui/index.html)逐文件比对。相同读段对应的 `fastq_ftp` 和 `fastq_aspera` 指向相同相对路径，文件大小和发布方 MD5 均与清单相符。该记录的提交文件字段为空。本次 NCBI 位置查询只查到大小与摘要均不同的 SRA 归档，没有确认可续传的独立 FASTQ 镜像。这一结果只适用于本次检索。
 
 优先保留原断点。[ENA Aspera](https://ena-docs.readthedocs.io/en/latest/retrieval/file-download.html#using-aspera) 可作为同文件的另一种传输方式评估。目录记录只能证明有入口，实际权限、网络、成本和按现有断点继续传输的能力尚未验证。没有下载第二份文件或改动订单路由。
+
+### EBI 浏览器下载链接核查（2026-12-31）
+
+[ENA 的下载说明](https://ena-docs.readthedocs.io/en/latest/retrieval/file-download.html)列出了通过浏览器下载的方式。对本次故障文件，EBI 的 `fastq_ftp` 和 `fastq_galaxy` 指向相同的 `ftp.sra.ebi.ac.uk` 主机与文件路径。普通 HTTP 入口不依赖 Aspera，也没有提供独立镜像。
+
+开发机仅发出 HEAD 请求，未读取文件内容。HTTP 返回 200，长度与清单一致。携带 ETag 和断点处单字节范围的 HEAD 返回 206，偏移和总长度均匹配。同一主机的 HTTPS 在两次 TLS 握手中提前断开。这些结果只说明该开发机当时的响应，不能证明海外节点能持续读取。现有[公开链接校验](https://github.com/bioinfo-truth/fast-transfer/blob/f0801dd48395b86109ff451a0012116e04ba1db6/fast_transfer/intake.py)要求 HTTPS，订单身份也绑定 URL。保留原路由和断点，不自动降级至明文 HTTP。
