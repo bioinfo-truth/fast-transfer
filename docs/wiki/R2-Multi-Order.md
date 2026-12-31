@@ -498,3 +498,9 @@ GTDB R232 生产验收的 12 个官方分卷均已经百度网盘写入 NAS，�
 - [M1 集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 针对 [#4](https://github.com/bioinfo-truth/fast-transfer/issues/4) 和 [#5](https://github.com/bioinfo-truth/fast-transfer/issues/5) 补齐了[回执核对与本机复测步骤](https://github.com/bioinfo-truth/fast-transfer/blob/625efbeddb5f11b6b1114fc30e46acc8f76c5fb3/docs/operator-runbook.md#清理和交付前复核上传回执)。保存回读结果、清理本地文件、导出和确认交付时，复核原账户、目录、预创建清单、必传分片及合并对象编号。重新打开已确认任务时复查领取依据，冲突转人工核对。
 - 新回读记录只在私有数据库内保留会话摘要。删除本地文件前重新计算每片 MD5，包括服务端跳过的分片。旧版缺少会话摘要且载荷已清理时，无法从整文件摘要还原各跳过分片的内容摘要。
 - 在开发服务器上，旧包 `68f1fa4` 的五个故障用例全部失败，新包 `625efbe` 全部通过。解包后复跑 163 项 Task 禁网测试。双片测试使用实际临时文件和单字节尾片，1024 片边界使用合成元数据。未访问真实网盘、未测试账户上限、未部署。
+
+### 空上传取消回执与名额恢复
+
+- [M1 集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 的[流程和复现步骤](https://github.com/bioinfo-truth/fast-transfer/blob/6c05e16254ddf6ab4e2c9393ad141edd3485f04f/docs/relay-operations.md#空上传取消回执与名额恢复)补充了 [#10](https://github.com/bioinfo-truth/fast-transfer/issues/10)、[#12](https://github.com/bioinfo-truth/fast-transfer/issues/12) 和 [#11](https://github.com/bioinfo-truth/fast-transfer/issues/11) 的恢复条件。源站拒绝不能掩盖取消结果未知。清理器不重发未确认的取消。用原授权查明上传和对象都已消失后，仍保留源站拒绝。暂时断流后重新创建上传前，先校验接收端已写的上一窗。
+- 若进程在保存缺失回执后、释放名额前退出，新版调度器允许已授权的另一订单在双锁内核实原记录并补记释放。该步骤不请求远端，不退还操作次数。发现迟到的同名对象时须重新核查。旧账本缺少窗口身份时仍需清理器复核。
+- 在开发服务器上，旧包 `625efbe` 的五个故障用例均失败，候选包 `6c05e16` 均通过。共新增 11 项回归，含持锁进程直接退出、跨项目恢复和前窗字节损坏。存储为模拟环境，未部署，真实 R2 自然到期仍待验证。
