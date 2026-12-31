@@ -220,6 +220,24 @@ class Cleanup(unittest.TestCase):
         self.assertEqual(json.loads(self.path.read_bytes()), state)
         self.s.delete_object.assert_not_called()
 
+    def test_missing_inventory_completeness_does_not_authorize_delete(self):
+        self.s.list_multipart_uploads.return_value = {}
+        with self.assertRaisesRegex(ValueError, "inventory-truncated"):
+            self.clean()
+        self.s.delete_object.assert_not_called()
+        self.assertIn("window", json.loads(self.path.read_bytes()))
+
+    def test_reencoded_id_requires_matching_query_response(self):
+        self.s.list_objects_v2.return_value = {"IsTruncated": False}
+        self.s.list_multipart_uploads.return_value = {
+            "IsTruncated": False,
+            "Uploads": [dict(Key=self.key, Initiated=self.row["LastModified"], UploadId="listed")],
+        }
+        self.s.list_parts.return_value = dict(Key=self.key, IsTruncated=False, UploadId="different")
+        self.clean()
+        self.s.abort_multipart_upload.assert_not_called()
+        self.assertIn("window", json.loads(self.path.read_bytes()))
+
     def test_active(self):
         with (self.base / (self.n + ".lock")).open("a") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
@@ -285,7 +303,12 @@ class Cleanup(unittest.TestCase):
             {"IsTruncated": False, "Uploads": [upload]},
             {"IsTruncated": False},
         ]
-        self.s.list_parts.return_value = {"Key": self.key, "Parts": [], "IsTruncated": False}
+        self.s.list_parts.return_value = {
+            "Key": self.key,
+            "Parts": [],
+            "IsTruncated": False,
+            "UploadId": "u",
+        }
         ledger = self.base / "allowance.json"
         now = 1798682919
         row = dict(

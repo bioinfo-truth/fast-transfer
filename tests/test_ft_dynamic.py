@@ -122,6 +122,44 @@ class Dynamic(unittest.TestCase):
             )
             self.assertEqual(call.call_args.kwargs["byte_range"], (3, 5))
 
+    def test_real_sink_reentry_after_lost_get_and_final_receipts(self):
+        import os
+
+        for name in ("incoming", "deliveries"):
+            (self.base / name).mkdir()
+        digest = hashlib.sha256(b"abc").hexdigest()
+        meta = dict(size=3, expected=digest, verification="provided")
+        request = dict(
+            meta=meta,
+            url=self.url,
+            pos=0,
+            op="sink",
+            length=3,
+            cap="fixture",
+            etag="version",
+            sha=digest,
+        )
+        payload = io.BytesIO(b"abc")
+        payload.status = 200
+        payload.getheader = lambda name: {"ETag": "version", "Content-Length": "3"}[name]
+        connection = Mock()
+        connection.getresponse.return_value = payload
+        with patch.object(window, "endpoint", return_value=(connection, "/fixture")) as get:
+            self.assertEqual(window.sink(request, "key", self.n), {"offset": 3})
+            self.assertEqual(window.sink(request, "key", self.n), {"offset": 3})
+        get.assert_called_once()
+        final = dict(meta=meta, url=self.url, pos=3, op="finish")
+        with patch.object(os, "link", wraps=os.link) as link:
+            receipt = window.sink(final, "key", self.n)
+            self.assertEqual(window.sink(final, "key", self.n), receipt)
+        link.assert_called_once()
+        self.assertEqual(receipt["sha256"], digest)
+        delivered = self.base / "deliveries" / ("r2-" + self.n) / "file.bin"
+        self.assertEqual(delivered.read_bytes(), b"abc")
+        delivered.write_bytes(b"bad")
+        with self.assertRaisesRegex(ValueError, "transport-hash"):
+            window.sink(final, "key", self.n)
+
     def test_corrupt_window(self):
         base = self.base / "incoming" / ("r2-" + self.n)
         base.mkdir(parents=True)

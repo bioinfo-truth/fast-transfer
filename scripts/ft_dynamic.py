@@ -15,6 +15,7 @@ from ft_recovery import (
     SOURCE_HOLD,
     failure_class,
     check_retry,
+    confirm_empty_abort,
     part_inventory,
     prefix_length,
     release_after_failure,
@@ -91,6 +92,29 @@ class Budget:
                 self.check(spec["a"], spec["b"])
                 require(self.d["end"] - time.time() > 1800, "reservation-ending")
 
+    def check_start(self, record):
+        """Check persisted window geometry and unscoped grants before any RPC."""
+        if self.d.get("active"):
+            # A previous write may need read-only reconciliation or cleanup.
+            # Charges and capability expiry are checked at each such operation.
+            return
+        if "spec" in record:
+            width = record["spec"]["width"]
+            remaining = record["meta"]["size"] - record["pos"]
+            require(type(width) is int and width > 0 and remaining >= 0, "invalid-window")
+            if not remaining:
+                return
+            require(2 * width + 4 * Mi <= self.available, "peak-budget")
+            count = (remaining + width - 1) // width
+            self.check(count * 9 + 4, count * 7 + 4)
+        elif not self.d.get("scope"):
+            # A single-link grant cannot know the file size before the probe.
+            # Require at least the smallest viable plan and recheck the full
+            # request once a trustworthy length is available.
+            spec = plan(1, self.available, self.available)
+            self.check(spec["a"], spec["b"])
+        require(self.d["end"] - time.time() > 1800, "reservation-ending")
+
     def check(self, a, b):
         require(self.d["start"] <= time.time() < self.d["end"], "budget-expired")
         require(self.d["a"] >= a and self.d["b"] >= b, "operations-exhausted")
@@ -131,9 +155,11 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False):
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         budget = Budget(n, owner)
         check_retry(d)
+        budget.check_start(d)
         proof = os.environ.get("FT_RESUME_PREFIX_PROOF")
         previous = d.get("window", {})
-        require(d.get("event") != "abort-requested", "cleanup-unknown")
+        if d.get("event") == "abort-requested":
+            require(previous.get("aborting") is True, "cleanup-unknown")
         if d.get("event") == "parts-requested" and "inflight" not in previous:
             require(proof, "part-outcome-unknown")
         if proof:
@@ -235,6 +261,11 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False):
                     raise
 
             w = d.setdefault("window", {})
+            if w.get("aborting"):
+                confirm_empty_abort(d, log, budget, s, dict(k, UploadId=w["upload"]), head)
+                require(not d.get("failure"), "source-blocked")
+                budget.check_start(d)
+                continue
             obj = head()
             if n in retained:
                 require(not obj, "retained-object")
@@ -458,6 +489,7 @@ def reservation_status(n, owner=False):
         grant = Budget(n, owner)
         result["available_peak"] = grant.available
         record = B / (n + ".json")
+        d = {}
         if record.exists():
             require(not record.is_symlink(), "binding")
             d = json.loads(record.read_bytes())
@@ -471,6 +503,16 @@ def reservation_status(n, owner=False):
             if d.get("retry"):
                 result.update(next_retry=d["retry"]["at"], failure=d["retry"]["category"])
                 check_retry(d)
+        grant.check_start(d)
+        if grant.d.get("active"):
+            # A held slot is not permission to resume a write with no
+            # remaining operations. Manual reconciliation still uses run().
+            window = d.get("window", {})
+            grant.check(0, 1)
+            if not window.get("received"):
+                require(grant.d["end"] - time.time() > 1800, "reservation-ending")
+                if "parts" not in window:
+                    grant.check(1, 1)
         result.update(allowed=True, reason="ok")
     except InputProblem as exc:
         result["reason"] = exc.code
