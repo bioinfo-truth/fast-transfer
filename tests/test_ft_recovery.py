@@ -42,7 +42,10 @@ class Store:
 
     def list_parts(self, Key, UploadId, **kw):
         assert UploadId == Key
-        return dict(Key=Key, IsTruncated=self.truncated, Parts=list(self.uploads[Key][1].values()))
+        return dict(
+            Key=Key, UploadId=UploadId, IsTruncated=self.truncated,
+            Parts=list(self.uploads[Key][1].values()),
+        )
 
     def generate_presigned_url(self, op, Params, **kw):
         if op == "upload_part":

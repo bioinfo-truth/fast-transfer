@@ -113,7 +113,10 @@ def part_inventory(s, budget, up, length, step):
     require(
         page.get("IsTruncated") is False
         and page.get("Key") == up["Key"]
-        and page.get("UploadId", up["UploadId"]) == up["UploadId"],
+        and type(up["UploadId"]) is str
+        and up["UploadId"]
+        and page.get("UploadId") == up["UploadId"]
+        and page.get("Bucket", up["Bucket"]) == up["Bucket"],
         "inventory-unknown",
     )
     return checked_parts(page.get("Parts", []), length, step)
@@ -409,11 +412,12 @@ def park_window(d, log, budget, length, event):
     commit_park(d, budget)
 
 
-def release_after_failure(d, log, budget, s, up, head, length, step):
-    """The source worker has returned a definite failure, with no PUT pending."""
+def release_after_failure(d, log, budget, s, up, head, length, step, *, inventory=None):
+    """Use inventory taken under the lock *after* the last failed source request."""
     event = "source-blocked" if d.get("failure") else "source-backoff"
-    seen = part_inventory(s, budget, up, length, step)
     w = d["window"]
+    require("inflight" not in w, "part-outcome-unknown")
+    seen = part_inventory(s, budget, up, length, step) if inventory is None else inventory
     require(all(seen.get(int(i)) == tag for i, tag in w.get("seen", {}).items()), "part-changed")
     if seen:
         # Keep the original MPU. Charge the entire window, not only visible
@@ -447,7 +451,14 @@ def confirm_empty_abort(d, log, budget, s, up, head):
     budget.spend(a=1)
     remains = s.list_multipart_uploads(Bucket=up["Bucket"], Prefix=up["Key"])
     require(
-        remains.get("IsTruncated") is False and not remains.get("Uploads") and head() is None,
+        remains.get("IsTruncated") is False
+        and remains.get("Bucket", up["Bucket"]) == up["Bucket"]
+        and remains.get("Prefix", up["Key"]) == up["Key"]
+        and remains.get("NextKeyMarker") in (None, "")
+        and remains.get("NextUploadIdMarker") in (None, "")
+        and remains.get("CommonPrefixes", []) == []
+        and remains.get("Uploads", []) == []
+        and head() is None,
         "cleanup-unknown",
     )
     d.pop("window")

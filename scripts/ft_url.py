@@ -89,6 +89,10 @@ def status(d):
             result.update(reason=failure["reason"], failure=failure["category"])
             if not d.get("failure"):
                 result.update(next_retry=failure["at"], attempt=failure["attempt"])
+                if failure.get("blocked_by") in (
+                    "operations-exhausted", "project-exhausted", "reservation-ending"
+                ):
+                    result["last_retry_blocker"] = failure["blocked_by"]
         return result
     r = d["record"]
     state = inspect_delivery(d["n"], r, "auto-" if d["route"] == "direct" else "r2-")

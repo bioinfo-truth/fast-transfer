@@ -133,7 +133,9 @@ class Pool(unittest.TestCase):
 
         cloud.head_object.side_effect = Missing()
         cloud.create_multipart_upload.return_value = {"UploadId": "owned"}
-        cloud.list_parts.side_effect = lambda **kw: dict(Key=kw["Key"], Parts=[], IsTruncated=False)
+        cloud.list_parts.side_effect = lambda **kw: dict(
+            Key=kw["Key"], UploadId=kw["UploadId"], Parts=[], IsTruncated=False
+        )
         cloud.list_multipart_uploads.return_value = {"IsTruncated": False}
 
         def rpc(host, q):

@@ -506,11 +506,16 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                     if n in retained or w.get("audited_empty") or "audited_prefix" in w:
                         check_parked_parts(d, seen)
 
-                    def defer():
+                    def defer(*, blocker=None):
                         if n in retained:
                             return
+                        # A budget stop occurs before a new worker call can write
+                        # parts. Only in that case is the pre-send inventory fresh.
+                        if blocker:
+                            d["retry"]["blocked_by"] = blocker
                         release_after_failure(
-                            d, log, budget, s, up, head, original_length, spec["step"]
+                            d, log, budget, s, up, head, original_length, spec["step"],
+                            inventory=seen if blocker else None,
                         )
 
                     def hold_transfer(reason):
@@ -518,6 +523,26 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                         d["failure"] = dict(reason=reason, category=failure_class(reason))
                         log("source-blocked")
                         defer()
+
+                    retrying = (
+                        d.get("event") == "source-backoff"
+                        and d.get("retry")
+                        and "inflight" not in w
+                        and not selected
+                    )
+                    if retrying:
+                        # A previous attempt may have spent the spare operations
+                        # in the original plan. Leave enough for either merging
+                        # or listing parts and, if empty, confirming the abort.
+                        missing = math.ceil(length / spec["step"]) - len(seen)
+                        try:
+                            budget.check(missing + (1 if seen else 2), 3)
+                        except InputProblem as exc:
+                            if exc.code in ("operations-exhausted", "project-exhausted"):
+                                # This list is already newer than the last PUT.
+                                # A duplicate list could spend the final abort check.
+                                defer(blocker=exc.code)
+                            raise
 
                     if seen or d.get("retry") or "inflight" in w:
                         try:
@@ -536,15 +561,24 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                                 raise
                             source_retry(d, log, exc, exhausted=defer)
                             continue
+
+                    def check_signing_window():
+                        # The probe or the durable reclaim may cross this deadline.
+                        if budget.d["end"] - time.time() <= 1800:
+                            if retrying:
+                                defer(blocker="reservation-ending")
+                            raise InputProblem("reservation-ending")
+
                     # Only reclaim a parked slot after revalidating its inventory,
                     # source and receiver. A conflict must not starve other jobs.
                     if n in retained:
+                        check_signing_window()
                         budget.d["peak"] += retained.pop(n)["bytes"]
                         budget.d.update(active=n, window_nonce=w["nonce"])
                         budget.spend()
                         w.pop("park_intent", None)
+                    check_signing_window()
                     w["seen"] = {str(i): tag for i, tag in seen.items()}
-                    require(budget.d["end"] - time.time() > 1800, "reservation-ending")
                     parts = []
                     for j in range(1, math.ceil(length / spec["step"]) + 1):
                         if j in seen:
@@ -784,6 +818,8 @@ def reservation_status(n, owner=False, claim=None):
             result["recovery"] = "wait-for-cleanup"
         elif exc.code == "retry-pending":
             result["recovery"] = "wait-for-retry"
+        elif exc.code in ("operations-exhausted", "project-exhausted", "reservation-ending"):
+            result["recovery"] = "wait-for-approved-budget"
     except (OSError, TypeError, ValueError, KeyError, OverflowError):
         result = dict(allowed=False, reason="invalid-allocation")
     return result

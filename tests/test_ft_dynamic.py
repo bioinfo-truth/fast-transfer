@@ -231,6 +231,7 @@ class Dynamic(unittest.TestCase):
         cloud.complete_multipart_upload.side_effect = complete
         cloud.list_parts.side_effect = lambda **kw: {
             "Key": kw["Key"],
+            "UploadId": kw["UploadId"],
             "Parts": [],
             "IsTruncated": False,
         }
