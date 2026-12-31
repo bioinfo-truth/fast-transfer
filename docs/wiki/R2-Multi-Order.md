@@ -480,3 +480,9 @@ GTDB R232 生产验收的 12 个官方分卷均已经百度网盘写入 NAS，�
 - [M1 集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 在 [#12](https://github.com/bioinfo-truth/fast-transfer/issues/12) 和 [#11](https://github.com/bioinfo-truth/fast-transfer/issues/11) 中修复了首次准入后、操作余额下降导致共享名额滞留的问题。普通断流重试在查片后按[剩余分片及收尾操作](https://github.com/bioinfo-truth/fast-transfer/blob/9b40bf534ab303a3b5b2761cbd6f9c680bb56c0e/docs/relay-operations.md#断流重试前的操作额度检查)检查整户与项目余额。额度不足或授权即将到期时，已核清的上传保留整窗占用并让出名额。状态保留源站错误和 `last_retry_blocker`，派单时须重新查预算。
 - [#10](https://github.com/bioinfo-truth/fast-transfer/issues/10) 的空上传仍须取消并核实缺失。上传编号缺失、取消响应丢失或前缀冲突时禁止释放。开发服务器使用两份独立清单，四片文件在第二片断流，另一项目先完成。模拟下一账期独立批准后沿用原上传，仅补后三片，长度、SHA-256、MD5 和 gzip 均通过。
 - 提交 `9b40bf5` 通过 815 项禁网测试（含 11 项新增回归）、36 项回环测试、10 项发布演练和 7 项存储 SDK 模拟测试。解包后复跑其中 285 项中转与操作员测试、12 项 HTTPS 测试及 121 项 Task 测试。三个包独立构建两次，摘要逐一相同。未访问真实源站或云端存储，未部署。
+
+### 本机 HTTPS 窗口对比
+
+- [M1 集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 用同一份合成 gzip 在 84 和 119 MiB 处持续断流。按[复测步骤](https://github.com/bioinfo-truth/fast-transfer/blob/a4c9ba85db48257bfa56e6242edb5b386bab2d9f/docs/relay-operations.md#本机-https-窗口对比)比较四种窗口。每组均让另一笔订单先完成，原订单恢复后没有重复上传已确认分片，长度、SHA-256、MD5 和 gzip 校验通过。
+- 256 MiB 默认窗口两组分别重读 252 和 357 MiB。32 MiB 窗口降到 60 和 69 MiB，发送端单个临时文件峰值从 64 降到 32 MiB，模拟账本 A / B 扣减从 24 / 11 增至 45 / 40。接收端仍须容纳完整文件。保留默认策略，新任务可按故障频率及操作余量选择上限。
+- 提交 `a4c9ba8` 的两份独立中转包均复现[八组记录](https://github.com/bioinfo-truth/fast-transfer/blob/a4c9ba85db48257bfa56e6242edb5b386bab2d9f/docs/validation/m1-relay-window-study.json)。测试使用回环 HTTPS、模拟存储和模拟时钟，不推算公网速度或实际费用。未部署，云端自然过期仍待验证。
