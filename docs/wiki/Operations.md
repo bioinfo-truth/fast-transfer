@@ -102,6 +102,12 @@ cloud_verified才是此文件真实核验完成，test_cloud_verified不得交�
 
 [#13 的发布演练](https://github.com/bioinfo-truth/fast-transfer/blob/fc5477b4e07769500b0f3a8f7eaed60431d4d5d2/docs/versioned-runtime.md#m1-候选版本的本机重建)可选生成独立的百度 Task 包。提交 `fc5477b` 在开发服务器通过 732 项禁网测试、27 项回环测试和 9 项发布演练。另从解包后的 Task 目录复跑 116 项禁网测试，已计入前述回归。两次独立构建的中转、操作员和 Task 包各自的 SHA-256 一致。测试使用固定 SDK 编码器和模拟云端，包含确认合并后强制终止进程并重启。未部署或验证真实百度账户权限。
 
+### 百度分片重试确认后任务进度未更新
+
+[集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 提供[本机补记命令](https://github.com/bioinfo-truth/fast-transfer/blob/1a9f93eb6f27cda017ba632609b25a62fd6adc15/docs/mvp-task-upload.md#已确认重试回执的本机补记)。一次性重试已确认，但进程在更新任务进度前退出或磁盘预算不足时，先保留原文件和账本。核对空间、任务和账户后，显式补记该非最终片。命令重读源文件，核对原会话、请求摘要和回执，全程无需令牌，不重发请求。原未知快照和一次性尝试继续保留。若重试结果仍未知，或旧记录缺少会话绑定，须人工核查。
+
+提交 `1a9f93e` 的[本机验证](https://github.com/bioinfo-truth/fast-transfer/blob/1a9f93eb6f27cda017ba632609b25a62fd6adc15/docs/validation/m1-storage-integrity.md)覆盖进程强制退出、磁盘预算拒绝、错片、会话替换和重复补记。合成网盘只收到原首片和一次显式重试，续跑完成尾片、合并和完整回读各一次。开发服务器通过 786 项禁网测试、27 项本机回环测试、10 项发布演练和 3 项存储 SDK 模拟测试。另从解包后的 Task 目录复跑其中 121 项，三种发布包的两次独立构建摘要逐一相同。未部署或验证真实平台行为。
+
 ## 6. 逐文件空间复用与最小交接
 
 一个文件真实cloud_verified且无未知后，可显式清理**该文件本地载荷**：
@@ -169,7 +175,8 @@ ft_run task_delivery --tasks-dir "$ft_tasks" "$ft_job" \
 | readback_only | 原上传参数加 `--readback-only`，必须有合并确认回执且拒绝写请求 |
 | inspect_commit_proof | 唯一未知commit，原参数加 `--inspect-commit-proof` 和精确定位文件；不重复合并 |
 | review_one_time_part_retry | 仅提示人工审议：唯一未知非最终片且尚无尝试记录；明确允许后才能使用 `--retry-unknown-part-once`，失败耗用次数不重置 |
-| manual_review | 目录/预上传未知、多个未知、最终片未知、已耗用有限重试或人工阶段；不自动改错误码/清unknown |
+| recover_part_receipt | M1 候选版本提示唯一未知的非最终片有可核对的确认回执。按[本机补记说明](https://github.com/bioinfo-truth/fast-transfer/wiki/Operations#百度分片重试确认后任务进度未更新)核查后单独补记，再决定是否续传 |
+| manual_review | 目录/预上传未知、多个未知、最终片未知、已耗用有限重试且无可补记回执，或人工阶段；不自动改错误码/清unknown |
 | synthetic_only | 合成记录不能交付或晋升真实核验 |
 | export_or_check_handoff | 所有文件阶段为真实核验/清理且绑定官方后端；使用 `task_handoff --output` 的原有入口核查/导出，导出器仍独立检查全部核验收据。任务不存导出事件，因此不能推断已交接、已分享 |
 | await_recipient / review_recipient_failure | 已关联pending/failed观察，等待领取或人工调查；不自动重新分享。经私有 `delivery record` 追加观察，再用 `task_delivery --receipt --receipt-sha256` 关联原任务 |
