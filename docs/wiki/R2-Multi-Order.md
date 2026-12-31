@@ -449,3 +449,10 @@ GTDB R232 生产验收的 12 个官方分卷均已经百度网盘写入 NAS，�
 在 r4 隔离环境中复现了[末窗释放中断](https://github.com/bioinfo-truth/fast-transfer/issues/12)。控制器写入最后一条 `window-closed` 后、保存共享账本前退出。重启时因接收偏移已到文件末尾，程序跳过传输循环，可能在取得整单回执后仍占有名额。现场当前的慢传输仍有接收进程和文件增长，不能按此故障处置。
 
 [兼容控制器 r5](https://github.com/bioinfo-truth/fast-transfer/commit/0ebc08ef3adf6a47535ba2989cfd506c974e85ae) 核对名额归属、已关闭各窗的连续性、摘要格式和最终偏移。不能有在途、待清理或扣留窗口。核对通过才在锁内补记释放，末窗已关闭时只请求接收端完成验收。该步骤不发送数据或消耗存储请求，已花费的操作不退回。记录冲突或授权过期时停止。开发机通过 584 项禁网测试、24 项回环测试及 16 个发布文件校验。运行环境隔离通过 99 项中转、15 项适配和 7 项轮转测试。现场仍在传输，保留 r4，等待无在途且锁空闲的切换窗口。
+
+### 跨窗口续传与交付回执
+
+- [M1 集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 已合入[兼容控制器 r5](https://github.com/bioinfo-truth/fast-transfer/commit/0ebc08ef3adf6a47535ba2989cfd506c974e85ae) 的末窗释放修复与四项回归。队列和清理器在补记关闭窗口的名额释放前都检查完整窗口序列。早期窗口有缺口、仍有在途或待回收记录时，保留现场。
+- [#12](https://github.com/bioinfo-truth/fast-transfer/issues/12) 本机复现了第二窗的第二片断流。另一项目先完成后，原上传只补缺片。已接收的上一窗发生变化时，保留分片与整窗容量。只有确认没有结果未知的写入时才让出名额。
+- [#11](https://github.com/bioinfo-truth/fast-transfer/issues/11) 在授权和账期有效、所有窗口均已关闭且远端占用已核清时，可在零新增额度下复核交付。控制端和接收端在发布前比对各自的窗口序列摘要。升级时先更新接收端再切换控制端。旧接收端缺少证明时不确认完成，升级后重试同一订单可复核已发布文件。详见[操作说明与复现命令](https://github.com/bioinfo-truth/fast-transfer/blob/997b6bb650e0499e7f3c881f108d9e5cee535036/docs/relay-operations.md#跨窗口续传与交付回执)。
+- 提交 `997b6bb` 在开发服务器通过 767 项禁网测试（含 243 项中转回归）、27 项回环测试、10 项发布演练和 3 项独立存储 SDK 模拟测试。三个发布包独立重建后 SHA-256 分别一致。未部署此集成版本，未实测真实源站和存储，[#10](https://github.com/bioinfo-truth/fast-transfer/issues/10) 的云端自然过期仍待验证。
