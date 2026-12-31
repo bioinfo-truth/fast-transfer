@@ -403,3 +403,13 @@ GTDB R232 生产验收的 12 个官方分卷均已经百度网盘写入 NAS，�
 此前超时的慢单使用原上传完成第八窗的合并与接收校验，第九窗结束后取得整单验收回执，未清理存储的扣留已解除。原 ENA 故障单在 r4 下也已自动重入，接收端保留连续四窗共 160 MiB。源站再次拒绝连接后，三次尝试结束即让出名额，另一队列自动接手并新增验收。原单整文件仍待验证。
 
 现场调用方与控制器分别执行退避。重试须同时满足两边的等待时间、有效预算及共享名额空闲。该调用方会在连续五轮无进展后转人工复核，接收字节增长时重置计数。不得为提前派发而清空计数、替换订单或切换直连。
+
+### ENA 读取失败时的候选来源（2026-12-31）
+
+[#12](https://github.com/bioinfo-truth/fast-transfer/issues/12) 的候选方案，尚未切换订单。遇到连接拒绝或提前断流时，先区分需要交付原压缩文件，还是允许使用同一测序运行的其他格式。
+
+- 要求原文件时，优先核对 [ENA 的 Globus 和 Aspera 入口](https://ena-docs.readthedocs.io/en/latest/retrieval/file-download.html)。这两种方式仍从 ENA 取数。现场可达性、费用和断点兼容性待验证。
+- 独立站点优先查 [NCBI SRA 的原始提交文件](https://www.ncbi.nlm.nih.gov/sra/docs/sradownload/)。按公开运行编号在 Run Browser 的 Data access 页检查原始格式和文件清单。[ENA 的 fastq 目录](https://ena-docs.readthedocs.io/en/latest/retrieval/file-download/sra-ftp-structure.html)提供归档生成的文件，可能与原始提交文件不同。若需重新导出或压缩，应视为不同文件。
+- [日本 DDBJ DRA](https://www.ddbj.nig.ac.jp/faq/en/fastq-not-found-e.html) 已停止为镜像的 NCBI 和 ENA 数据生成 FASTQ。按[格式变更公告](https://www.ddbj.nig.ac.jp/news/en/2026-11-16-e.html)，SRR 和 ERR 镜像自 2026 年 11 月起转向简化质量值的 SRA Lite，不能作为原 FASTQ 的等价替代。直接提交至 DRA 的 DRR 另行核对。
+
+切换前须确认授权和免费预算，核对文件角色、长度、发布方摘要和接收端已验收内容。只有证实为同一字节流且传输工具支持对应偏移时才能沿用断点。不得仅凭运行编号从不同来源拼接。
