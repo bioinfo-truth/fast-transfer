@@ -355,6 +355,27 @@ print(result.testsRun)
         self.assertNotIn("suffix", call("space"))
         self.assertEqual(self.submit(self.first)["state"], "complete")
 
+    def test_direct_build_is_private_even_under_permissive_umask(self):
+        for role, flags in (("relay", []), ("operator", ["--operator-only"])):
+            destination = self.home / role
+            command_line = [sys.executable, "-ISB", BUILDER, *flags]
+            checkout = self.builds / "candidate-checkout"
+            subprocess.run(
+                [*command_line, destination],
+                umask=0,
+                cwd=checkout,
+                check=True,
+                capture_output=True,
+                timeout=30,
+            )
+            for path in (destination, *destination.rglob("*")):
+                mode = 0o700 if path.is_dir() else 0o600
+                self.assertEqual(path.stat().st_mode & 0o777, mode, path.name)
+            (destination / "release.json").chmod(0o644)
+            with self.assertRaises(subprocess.CalledProcessError) as failure:
+                command(*command_line, "--verify", destination, cwd=checkout)
+            self.assertIn("unexpected-release-permissions", failure.exception.output)
+
     def test_refuse_altered_payload(self):
         path = self.builds / "candidate/scripts/ft_window.py"
         original = path.read_bytes()

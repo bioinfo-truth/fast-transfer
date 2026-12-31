@@ -77,8 +77,17 @@ def package(root, output, revision, name, *options):
             else:
                 raise SystemExit("unexpected payload type")
     extracted = root.parent / "extracted"
+
+    def private_member(member, destination):
+        safe = tarfile.data_filter(member, destination)
+        # The data filter clears directory modes, otherwise making them
+        # depend on the caller's umask instead of the checked staging tree.
+        if safe is not None and member.isdir() and member.mode == 0o700:
+            return safe.replace(mode=0o700)
+        return safe
+
     with tarfile.open(archive) as tar:
-        tar.extractall(extracted, filter="data")
+        tar.extractall(extracted, filter=private_member)
     verified = json.loads(run(root, *PYTHON, BUILDER, *options, "--verify", extracted / stage.name))
     if verified != info:
         raise SystemExit("archive verification failed")
