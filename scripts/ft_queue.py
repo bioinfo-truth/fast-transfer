@@ -15,6 +15,8 @@ RESUMABLE = frozenset(
     {
         "new",
         "window-plan",
+        "object-bound",
+        "window-verified",
         "window-closed",
         "source-backoff",
         "receiver-backoff",
@@ -34,6 +36,8 @@ def ready(job, record, *, claim=None):
         return "direct-paused"
     if record.get("failure"):
         return record["failure"]["reason"]
+    if record.get("window") and record.get("event") in ft_dynamic.UNCERTAIN:
+        return ft_dynamic.UNCERTAIN[record["event"]]
     if record.get("event", "new") not in RESUMABLE:
         return "review"
     if record.get("event") in ("received", "complete"):

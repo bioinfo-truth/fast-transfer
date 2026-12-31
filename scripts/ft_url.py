@@ -185,7 +185,8 @@ def transfer(url, expected, mode, *, cut=False, publisher_md5=None, claim=None):
                 run(d, log, rpc, client, ClientError, cut, mode == "owner", claim)
             except InputProblem as exc:
                 category = failure_class(exc.code)
-                if category in ("source-denied", "integrity") or exc.code in {
+                rebound = exc.code == "binding" and d["event"] in ("object-bound", "window-verified")
+                if rebound or category in ("source-denied", "integrity") or exc.code in {
                     "part-outcome-unknown",
                     "completion-unknown",
                     "reconcile-create",
