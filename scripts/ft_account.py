@@ -11,7 +11,8 @@ from contextlib import contextmanager
 from ft_public_worker import identity, require, save
 
 TIER = "STANDARD-account-v1"
-UNITS = ("peak", "a", "b")
+OPERATIONS = ("a", "b")
+UNITS = ("peak", *OPERATIONS)
 
 
 def label(value):
@@ -29,7 +30,7 @@ def quota(value):
     return value.copy()
 
 
-def check_account(row):
+def check_binding(row):
     """Validate the same storage binding used by the actual R2 adapter."""
     require(row["tier"] == TIER, "invalid-allocation")
     snapshot = row["account"]
@@ -48,6 +49,108 @@ def check_account(row):
         == snapshot["valid_until"]
         <= snapshot["period_end"],
         "budget-expired",
+    )
+
+
+def approved_limits(snapshot):
+    limit, other, margin = (quota(snapshot.get(k)) for k in ("limit", "other", "margin"))
+    quota(snapshot.get("used"))
+    return {k: max(0, limit[k] - other[k] - margin[k]) for k in UNITS}
+
+
+def operation_usage(row):
+    """Recover the accounted usage floor from the last approval and live debits.
+
+    Each basis is usage plus remaining at approval time. Every debit decreases
+    only remaining, including timer inventory and requests with lost replies.
+    A larger approved cap cannot be mistaken for additional consumption.
+    """
+    snapshot = row["account"]
+    limits = approved_limits(snapshot)
+    projects = snapshot["projects"]
+    require(
+        set(projects) == set(row["projects"])
+        and row["gross_peak"] == max(0, limits["peak"] - snapshot["used"]["peak"])
+        and all(
+            quota(row["projects"][name])["peak"] == quota(cap)["peak"]
+            for name, cap in projects.items()
+        ),
+        "invalid-allocation",
+    )
+    if "operation_basis" in row:
+        basis = row["operation_basis"]
+        require(
+            isinstance(basis, dict)
+            and set(basis) == {"account", "projects"}
+            and isinstance(basis["projects"], dict)
+            and set(basis["projects"]) == set(projects),
+            "invalid-operation-basis",
+        )
+    else:
+        # Pre-upgrade account ledgers have the last approved limits and live
+        # balances only. Preserve the spend implied by those two records.
+        basis = dict(
+            account={k: max(limits[k], snapshot["used"][k]) for k in OPERATIONS}, projects=projects
+        )
+
+    def usage(balance, cap, initial, reported):
+        require(isinstance(initial, dict), "invalid-operation-basis")
+        result = {}
+        for k in OPERATIONS:
+            left, origin = balance.get(k), initial.get(k)
+            require(
+                type(left) is int
+                and left >= 0
+                and type(origin) is int
+                and origin - left >= reported.get(k, 0)
+                and (not left or origin <= cap[k]),
+                "invalid-operation-basis",
+            )
+            result[k] = origin - left
+        return result
+
+    return dict(
+        account=usage(row, limits, basis["account"], snapshot["used"]),
+        projects={
+            name: usage(row["projects"][name], cap, basis["projects"][name], {})
+            for name, cap in projects.items()
+        },
+    )
+
+
+def check_account(row):
+    check_binding(row)
+    operation_usage(row)
+
+
+def apply_operation_limits(row, limits, previous=None):
+    """Cap this period's remaining requests by both prior credit and revised limits."""
+    snapshot = row["account"]
+    prior = operation_usage(previous) if previous is not None else dict(account={}, projects={})
+
+    def apply(balance, cap, reported, floor, old_balance):
+        basis = {}
+        for k in OPERATIONS:
+            used = max(reported.get(k, 0), floor.get(k, 0))
+            left = max(0, cap[k] - used)
+            if old_balance is not None:
+                left = min(left, old_balance[k])
+            balance[k] = left
+            basis[k] = used + left
+        return basis
+
+    row["operation_basis"] = dict(
+        account=apply(row, limits, snapshot["used"], prior["account"], previous),
+        projects={
+            name: apply(
+                balance,
+                snapshot["projects"][name],
+                {},
+                prior["projects"].get(name, {}),
+                previous["projects"].get(name) if previous is not None else None,
+            )
+            for name, balance in row["projects"].items()
+        },
     )
 
 
@@ -84,8 +187,8 @@ def install(base, snapshot):
         and all(type(snapshot[k]) is int and snapshot[k] > 0 for k in times),
         "invalid-snapshot",
     )
-    limit, used, other, margin = (quota(snapshot[k]) for k in ("limit", "used", "other", "margin"))
-    net = {k: max(0, limit[k] - used[k] - other[k] - margin[k]) for k in UNITS}
+    limits = approved_limits(snapshot)
+    peak = max(0, limits["peak"] - snapshot["used"]["peak"])
     require(isinstance(snapshot["projects"], dict) and snapshot["projects"], "missing-projects")
     projects = {label(k): quota(v) for k, v in snapshot["projects"].items()}
     with edit(base) as (path, old):
@@ -102,11 +205,13 @@ def install(base, snapshot):
             active=None,
             periods=[],
         )
-        check_account(row)
+        check_binding(row)
+        same_period = None
         if old is not None:
             prev = old["account"]
             require(prev["storage_pin"] == snapshot["storage_pin"], "storage-binding")
             if prev == snapshot:
+                check_account(old)
                 return dict(updated=False, expires=old["end"])
             require(snapshot["observed_at"] > prev["observed_at"], "stale-snapshot")
             for field in ("jobs", "manifests", "scope", "retained", "active", "periods"):
@@ -114,18 +219,18 @@ def install(base, snapshot):
             require(set(old["projects"]) <= set(projects), "missing-projects")
             if prev["period_start"] == snapshot["period_start"]:
                 require(prev["period_end"] == snapshot["period_end"], "period-conflict")
-                # A delayed billing report must never reimburse already issued requests.
-                for k in ("a", "b"):
-                    net[k] = min(net[k], old[k])
-                    for name, balance in old["projects"].items():
-                        projects[name][k] = min(projects[name][k], balance[k])
+                same_period = old
             else:
                 require(snapshot["period_start"] >= prev["period_end"], "period-conflict")
-                row["periods"].append(
-                    {k: old[k] for k in ("start", "end", "a", "b", "gross_peak", "projects")}
+                archived = {k: old[k] for k in ("start", "end", "a", "b", "gross_peak", "projects")}
+                archived.update(
+                    period_start=prev["period_start"],
+                    period_end=prev["period_end"],
+                    operation_usage=operation_usage(old),
                 )
+                row["periods"].append(archived)
             if old["active"] or old["retained"]:
-                require(net["peak"] >= old["gross_peak"], "pending-storage")
+                require(peak >= old["gross_peak"], "pending-storage")
                 for n in [old["active"], *old["retained"]]:
                     if n:
                         project = row["scope"]["entries"][n]["project"]
@@ -134,12 +239,13 @@ def install(base, snapshot):
                             "pending-storage",
                         )
         held = sum(item["bytes"] for item in row["retained"].values())
-        require(net["peak"] >= held, "pending-storage")
+        require(peak >= held, "pending-storage")
         if old is not None:
             require(old["peak"] + held == old["gross_peak"], "invalid-retained")
-        row.update(gross_peak=net["peak"], peak=net["peak"] - held, a=net["a"], b=net["b"])
+        row.update(gross_peak=peak, peak=peak - held)
+        apply_operation_limits(row, limits, same_period)
         save(path, row)
-        return dict(updated=True, expires=row["end"], remaining=dict(net, peak=row["peak"]))
+        return dict(updated=True, expires=row["end"], remaining={k: row[k] for k in UNITS})
 
 
 def unique_fields(pairs):

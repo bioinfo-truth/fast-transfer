@@ -7,6 +7,7 @@ import os
 import re
 import time
 import secrets
+from contextlib import nullcontext
 from pathlib import Path
 from ft_public_worker import identity, require, save, InputProblem
 from ft_account import TIER, authorized, check_account, project_peak
@@ -597,63 +598,60 @@ def reservation_status(n, owner=False, claim=None):
     """Read-only advisory view. Admission is checked again under window.lock."""
     result = {"allowed": False, "reason": "no-free-allocation"}
     try:
-        path = B / "allowance.json"
-        if not path.is_file() or path.is_symlink() or path.stat().st_mode & 0o077:
-            return result
-        row = json.loads(path.read_bytes())
-        # Never disclose another project's inventory, job ID or source URL.
-        if n not in row["jobs"] or owner and n not in row.get("biome_owner", []):
-            return dict(allowed=False, reason="not-reserved")
-        entry = authorized(row, n, claim)
-        if entry:
-            project = row["projects"][entry["project"]]
-            result.update(
-                project_a=project["a"],
-                project_b=project["b"],
-                project_peak=project_peak(row, entry["project"], n),
-            )
-        result.update(
-            expires=row["end"],
-            a=row["a"],
-            b=row["b"],
-            retained_bytes=sum(x["bytes"] for x in row.get("retained", {}).values()),
-        )
-        grant = Budget(n, owner, claim)
         lock = B / "window.lock"
-        if lock.exists():
-            with lock.open("rb") as handle:
+        require(not lock.is_symlink(), "unsafe-ledger")
+        # Keep the same snapshot through the journal read and admission check.
+        # A read-only query must not create a lock file in an empty directory.
+        with lock.open("rb") if lock.exists() else nullcontext() as handle:
+            if handle is not None:
                 try:
                     fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
                 except BlockingIOError as exc:
                     raise InputProblem("reservation-busy") from exc
-        result["available_peak"] = grant.available
-        record = B / (n + ".json")
-        d = {}
-        if record.exists():
-            require(not record.is_symlink(), "binding")
-            d = json.loads(record.read_bytes())
-            require(d["n"] == n, "binding")
-            require(d.get("route") in (None, "r2"), "legacy-direct-paused")
-            if d.get("failure"):
-                result["failure"] = d["failure"]["category"]
-                raise InputProblem(d["failure"]["reason"])
-            if d.get("event") in UNCERTAIN:
-                result["failure"] = "reconciliation-required"
-                raise InputProblem(UNCERTAIN[d["event"]])
-            if d.get("retry"):
-                result.update(next_retry=d["retry"]["at"], failure=d["retry"]["category"])
-                check_retry(d)
-        grant.check_start(d)
-        if grant.d.get("active"):
-            # A held slot is not permission to resume a write with no
-            # remaining operations. Manual reconciliation still uses run().
-            window = d.get("window", {})
-            grant.check(0, 1)
-            if not window.get("received"):
-                require(grant.d["end"] - time.time() > 1800, "reservation-ending")
-                if "parts" not in window:
-                    grant.check(1, 1)
-        result.update(allowed=True, reason="ok")
+            grant = Budget(n, owner, claim)
+            row = grant.d
+            if grant.project is not None:
+                result.update(
+                    project_a=grant.project["a"],
+                    project_b=grant.project["b"],
+                    project_peak=project_peak(row, grant.entry["project"], n),
+                )
+            result.update(
+                expires=row["end"],
+                a=row["a"],
+                b=row["b"],
+                retained_bytes=sum(x["bytes"] for x in row.get("retained", {}).values()),
+            )
+            result["available_peak"] = grant.available
+            record = B / (n + ".json")
+            d = {}
+            if record.exists():
+                require(not record.is_symlink(), "binding")
+                d = json.loads(record.read_bytes())
+                require(d["n"] == n, "binding")
+                if d.get("approval") != (list(claim) if claim is not None else None):
+                    return dict(allowed=False, reason="not-reserved")
+                require(d.get("route") in (None, "r2"), "legacy-direct-paused")
+                if d.get("failure"):
+                    result["failure"] = d["failure"]["category"]
+                    raise InputProblem(d["failure"]["reason"])
+                if d.get("event") in UNCERTAIN:
+                    result["failure"] = "reconciliation-required"
+                    raise InputProblem(UNCERTAIN[d["event"]])
+                if d.get("retry"):
+                    result.update(next_retry=d["retry"]["at"], failure=d["retry"]["category"])
+                    check_retry(d)
+            grant.check_start(d)
+            if grant.d.get("active"):
+                # A held slot is not permission to resume a write with no
+                # remaining operations. Manual reconciliation still uses run().
+                window = d.get("window", {})
+                grant.check(0, 1)
+                if not window.get("received"):
+                    require(grant.d["end"] - time.time() > 1800, "reservation-ending")
+                    if "parts" not in window:
+                        grant.check(1, 1)
+            result.update(allowed=True, reason="ok")
     except InputProblem as exc:
         result["reason"] = exc.code
         if exc.code == "reservation-busy":
