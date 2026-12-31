@@ -224,11 +224,15 @@
 
 **接口建议**是让 CLI、TUI、Web 控制台、API 和 MCP 工具共用订单号、权限与状态定义。给 AI 的输出应包含可解析的错误原因、是否可重试及下一步建议，省去解析终端画面的工作。凭据由执行端管理。切换到额外收费的线路、覆盖文件或对外分享时，若超出已有授权，应先征得用户同意。具体工作沿用 [Issue #7](https://github.com/bioinfo-truth/fast-transfer/issues/7)。
 
+### 传输路径选择
+
+**自动模式优先选择预计完成时间最短的可用路径。** 三类任务均支持自动测速、复用历史测速结果和手动指定路径。先核对文件与授权，再比较直连、海外 VPS 和 R2 中转的端到端耗时。详见[首版传输路径选择](https://github.com/bioinfo-truth/fast-transfer/wiki/First-Release#传输路径选择)。
+
 ### 公开微生物组测序数据的获取路径
 
-**先确定所需文件，再选择传输路径。** 默认以 ENA 的 FASTQ.gz 为常规来源。若 AWS S3 提供符合相同交付要求的 FASTQ.gz，保留优先经 S3 加速的策略。仅含 SRA 的对象不替代现成的 FASTQ.gz。可从 ENA 直接下载，也可按需经[已有 R2 路径](https://github.com/bioinfo-truth/fast-transfer/wiki/R2-Multi-Order)中转。各来源的文件覆盖率与实际速度待验证。
+**先确定所需文件，再选择传输路径。** 默认以 ENA 的 FASTQ.gz 为常规来源。若 AWS S3 提供符合相同交付要求的 FASTQ.gz，优先纳入测速比较，自动模式按预计完成时间选择。仅含 SRA 的对象不替代现成的 FASTQ.gz。可从 ENA 直接下载，也可按需经[已有 R2 路径](https://github.com/bioinfo-truth/fast-transfer/wiki/R2-Multi-Order)中转。各来源的文件覆盖率与实际速度待验证。
 
-**候选规则**是按 Run 和文件核对版本、格式与校验依据，允许同一项目采用多条路径，最终按同一份清单验收。用户要求原始 FASTQ 时，不能将标准化 SRA 文件或转换产物直接视为原文件。超时和权限错误单列为可用性未确认。S3 可访问但速度较低时是否切换、如何提示额外费用仍待确定。
+**候选规则**是按 Run 和文件核对版本、格式与校验依据，允许同一项目采用多条路径，最终按同一份清单验收。用户要求原始 FASTQ 时，不能将标准化 SRA 文件或转换产物直接视为原文件。超时和权限错误单列为可用性未确认。传输中途的切换条件仍待确定，涉及未获授权的额外费用时须先确认。
 
 **验证范围**见 [AWS SRA 开放数据目录](https://registry.opendata.aws/ncbi-sra/)。目录区分标准化 SRA 和部分研究保留的原始提交格式。对公开 [16S 实验](https://www.ncbi.nlm.nih.gov/sra/SRX31600305) 的 `SRR36587786`，本次匿名 HEAD 请求访问 `s3://sra-pub-run-odp/sra/SRR36587786/SRR36587786` 返回 HTTP 200，响应头报告长度 84,173,654 字节和 `Accept-Ranges: bytes`。仅检查单个对象的响应头，未验证原始 FASTQ 可用性、实际分段下载、加速效果或自动切换。
 
