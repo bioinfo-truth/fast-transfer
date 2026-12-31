@@ -32,7 +32,8 @@ with tempfile.TemporaryDirectory(prefix='ft-local-sse-',dir='/tmp') as tmp:
         subprocess.run([openssl,'req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(key),'-out',str(cert),'-days','1','-subj','/CN=synthetic-fixture','-addext','subjectAltName='+san,'-config','/dev/null'],check=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,env=dict(os.environ),close_fds=True)
         context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.minimum_version=ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(cert,key);certs[name]=(str(cert),context)
-    relay = sys.argv[1:] == ['--relay']
+    study = sys.argv[1:] == ['--relay-study']
+    relay = study or sys.argv[1:] == ['--relay']
     if relay:
         import support.local_relay_https as tests
         server = tests.SourceServer(certs['wrong'][1])
@@ -58,8 +59,12 @@ with tempfile.TemporaryDirectory(prefix='ft-local-sse-',dir='/tmp') as tmp:
     if relay:
         tests.SERVER = server
         os.environ['SSL_CERT_FILE'] = certs['wrong'][0]  # DNS:fixture.invalid
-        sys.argv = ['unittest', '-v', 'support.local_relay_https']
         try:
+            if study:
+                from support.relay_window_study import run_study
+                run_study(server, root)
+                raise SystemExit(0)
+            sys.argv = ['unittest', '-v', 'support.local_relay_https']
             runpy.run_module('unittest', run_name='__main__')
         finally:
             server.finish_fixture()

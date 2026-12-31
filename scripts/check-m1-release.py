@@ -57,6 +57,27 @@ def suite(root, *args):
     return test_count(run(root, *PYTHON, *args))
 
 
+def window_study(root):
+    """Use the unpacked relay with only the study and its local test fixtures."""
+    stage = root.parent / "window-study"
+    shutil.copytree(root.parent / "extracted" / "release", stage)
+    for name in (
+        LOOPBACK,
+        "tests/support/local_relay_https.py",
+        "tests/support/relay_window_study.py",
+        "tests/test_ft_relay_delivery.py",
+        "tests/test_ft_recovery.py",
+    ):
+        (stage / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / name, stage / name)
+    report = json.loads(run(stage, *PYTHON, LOOPBACK, "--relay-study"))
+    cases = [(s["cut_mib"], s["window_mib"]) for s in report["samples"]]
+    expected = [(cut, cap) for cut in (84, 119) for cap in (256, 64, 32, 16)]
+    if report["schema"] != "relay-window-study-v1" or cases != expected:
+        raise SystemExit("incomplete window study")
+    return report
+
+
 def storage_sdk_suite(root, sdk):
     """Exercise both verified release payloads under an isolated synthetic S3 transport."""
     stage = root.parent / "storage-test"
@@ -249,6 +270,11 @@ def main():
         "--full", action="store_true", help="include the pinned SDK and local SSE suites"
     )
     parser.add_argument(
+        "--window-study",
+        action="store_true",
+        help="compare full-size recovery windows on loopback (requires 6 GiB free in /tmp)",
+    )
+    parser.add_argument(
         "--task-sdk-license",
         type=Path,
         help="also package and retest Task using the pinned SDK LICENSE (requires --full)",
@@ -312,6 +338,8 @@ def main():
             root, args.destination, revision, "operator", "--operator-only"
         )
         packages = ["relay", "operator"]
+        if args.window_study:
+            report["window_study"] = window_study(root)
         if args.storage_sdk_dir is not None:
             report["storage_sdk"] = storage_sdk_suite(root, args.storage_sdk_dir.resolve())
         if args.task_sdk_license is not None:
