@@ -1,0 +1,316 @@
+"""Portable fast-transfer terminal client."""
+import argparse
+import http.client
+import json
+import os
+from pathlib import Path
+import shutil
+import ssl
+import sys
+import time
+
+from . import client
+from .download import download_batch
+from .intake import InputProblem, assess, load_manifest
+from .space import BackendNeeds, DiskProbe, preflight_workspace
+
+VERSION = '0.2.0'
+HINTS = {
+    'orders_or_demo_required': 'Try fast-transfer tui --demo or provide order IDs.',
+    'service_and_state_required': 'Provide both --service /path/to/xtransfer and --state DIR.',
+    'terminal_unavailable': 'Try --once for a snapshot.',
+    'curses_unavailable': 'Use a Python build with curses, or try --once.',
+    'token_file_required': 'Set FAST_TRANSFER_TOKEN_FILE or use --token-file.',
+    'invalid_token_file': 'Use a private, owner-only API token file (0600).',
+    'invalid_api_origin': 'Use an HTTPS origin without a path or credentials.',
+    'api_https_required': 'Use HTTPS or a local tunnel to 127.0.0.1.',
+    'order_conflict': 'This ID is bound to different input. Check the original order.',
+    'api_unreachable': 'Check API availability and TLS. Check status before resubmitting.',
+    'unauthorized': 'Check your API token file.',
+    'order_missing': 'Check the order ID and API origin.',
+    'service_unavailable': 'Check order status before retrying with the same ID.',
+    'invalid_api_response': 'Check the API version and order status before retrying.',
+    'output_exists': 'Choose a new output directory.',
+    'file_budget_exceeded': 'Review file sizes and --max-file-bytes.',
+    'disk_budget_exceeded': 'Check free space for the whole batch and reserve.',
+    'space_workspace_reserve': 'Check free space on the destination and system volumes.',
+    'source_checksum_mismatch': 'Check the source version and manifest digest.',
+    'empty_ca_store': 'Check the system CA bundle before using HTTPS.',
+}
+
+
+def size(n):
+    if n < 1024:
+        return f'{n} B'
+    for power, unit in enumerate(('KiB', 'MiB', 'GiB', 'TiB', 'PiB', 'EiB'), 1):
+        if n < 1024**(power+1):
+            return f'{n / 1024**power:.1f} {unit}'
+    return '>= 1 ZiB'
+
+
+class Display:
+    def __init__(self, args):
+        self.json = getattr(args, 'json', False)
+        columns, rows = shutil.get_terminal_size()
+        self.live = (not self.json and sys.stdout.isatty() and columns >= 56 and rows >= 14
+                     and os.getenv('TERM') != 'dumb'
+                     and not getattr(args, 'no_color', False) and 'NO_COLOR' not in os.environ)
+        self.lines = 0
+        self.width = max(20, min(84, columns - 1))
+        self.unicode = (sys.stdout.encoding or '').lower().replace('-', '') == 'utf8'
+
+    def paint(self, text, code='1;36'):
+        return f'\033[{code}m{text}\033[0m' if self.live else text
+
+    def bar(self, n, total, width):
+        filled = int(width * n // max(total, 1))
+        full, empty = ('━', '─') if self.live and self.unicode else ('#', '-')
+        return self.paint(full * filled, '1;32') + self.paint(empty * (width - filled), '90')
+
+    def title(self, label):
+        logo = '❯❯' if self.live and self.unicode else '>>'
+        return self.paint(logo + ' fast-transfer') + '  /  ' + self.paint(label, '1;37')
+
+    def frame(self, lines):
+        if self.live and self.lines:
+            sys.stdout.write(f'\033[{self.lines}F\033[J')
+        print('\n'.join(lines), flush=True)
+        self.lines = len(lines)
+
+    def order(self, view, *, demo=False):
+        if self.json:
+            print(json.dumps(view), flush=True)
+            return
+        files = view['files']
+        done, total = view['completed'], len(files)
+        label = ('OFFLINE DEMO  /  ' if demo else '') + view['request_id']
+        if self.live and len(label) > self.width - 24:
+            label = label[:self.width-35] + '...' + label[-8:]
+        state = view['state']
+        accent = '1;33' if state in ('paused', 'held') else '1;32'
+        lines = [self.title(label), '',
+                 '   ' + self.paint(state.upper(), accent) + f'    {done} / {total} files complete',
+                 '   ' + self.bar(done, total, self.width-6)]
+        active = [r for r in files if r['phase'] not in ('done', 'queued')]
+        if active:
+            lines.extend(['', self.paint('   FILE   STAGE         R2 PARTS   BAIDU PARTS', '90')])
+        for row in active[:4]:
+            phase = self.paint(f"{row['phase']:<11}", '33' if row['phase'] == 'held' else '36')
+            lines.append(f"   #{row['index']+1:02}    {phase}  {row['r2_parts']:>8}   {row['baidu_parts']:>11}")
+        if active:
+            reserved = sum(row['reserved_bytes'] for row in files)
+            lines.append(self.paint(f'   Confirmed parts  /  {size(reserved)} reserved', '90'))
+        lines.append('')
+        if view['nas_delivered']:
+            lines.append('   NAS verified')
+        if not view['delivered']:
+            lines.append('   Recipient confirmation pending')
+        self.frame(lines)
+
+    def progress(self, index, entry):
+        if not self.live:
+            return None
+        start = time.monotonic()
+        last = 0
+
+        def update(n):
+            nonlocal last
+            now = time.monotonic()
+            if now - last < 0.15 and n != entry['size']:
+                return
+            last = now
+            rate = int(n / max(now - start, 0.001))
+            info = f"  {100*n//entry['size']:3}%  {size(n)}  {size(rate)}/s"
+            bar = self.bar(n, entry['size'], max(3, self.width-len(info)-4))
+            self.frame([f'   {bar}{info}'])
+
+        print(f"   #{index+1:02}  {entry['name']}  /  {size(entry['size'])}")
+        update(0)
+        return update
+
+    def result(self, data):
+        if self.json:
+            print(json.dumps(data), flush=True)
+            return
+        state = data['status']
+        print(self.title(status_label(state)), flush=True)
+        if state == 'local_ready':
+            trust = f"{data['ca_count']} loaded CAs" if data['ca_count'] else 'CA directory (lazy loading)'
+            print(f"   Python {data['python']}  /  {trust}")
+            print(f"   {size(data['free_bytes'])} free  /  workspace reserve OK")
+            print("   Next  fast-transfer check MANIFEST")
+        if 'reason' in data:
+            reason = data['reason']
+            print('   ' + self.paint(reason, '1;31'), HINTS.get(reason, ''))
+        if 'request_id' in data:
+            print(f"   fast-transfer status {data['request_id']} --watch")
+        if 'total_bytes' in data:
+            count = len(data['files'])
+            print(f"   {count} file{'s' if count != 1 else ''}  /  {size(data['total_bytes'])}")
+        for reason in data.get('reasons', []):
+            print('   ' + reason)
+        for row in data.get('files', []):
+            reasons = ', '.join(r['code'] for r in row.get('reasons', []))
+            mark = self.paint('!', '1;33') if reasons else self.paint('+', '32')
+            name = row.get('name') or row.get('file') or f"#{row['index']+1}"
+            print(f"   {mark}  {name}  {reasons}".rstrip())
+
+
+def status_label(state):
+    return {'local_ready': 'Local checks passed', 'accepted': 'Manifest accepted',
+            'source_verified': 'Download verified',
+            'queued': 'Order queued', 'already_queued': 'Already queued'}.get(state, state.upper())
+
+
+def demo(display):
+    # Exercise the same projection and rendering as status without contacting an API.
+    frames = [('staging', 'queued'), ('uploading', 'staging'), ('verified', 'staged'),
+              ('done', 'uploading'), ('done', 'verified'), ('done', 'done')]
+    for i, phases in enumerate(frames):
+        if i and display.live:
+            time.sleep(0.48)
+        rows = []
+        for j, phase in enumerate(phases):
+            parts = (32, 16)[j]
+            rows.append({'index': j, 'phase': phase,
+                         'reserved_bytes': 0 if phase in ('queued', 'done') else parts * 32 * 1024**2,
+                         'confirmed_parts': {'r2_part': 0 if phase == 'queued' else
+                                             parts // 2 if phase == 'staging' else parts,
+                                             'baidu_part': parts if phase in ('verified', 'done')
+                                             else parts // 2 if phase == 'uploading' else 0}})
+        view = client.order_view({'request_id': 'demo', 'files': rows,
+                                  'state': 'transfer_complete' if phases == ('done', 'done') else 'ready'})
+        display.order({**view, 'demo': True}, demo=True)
+
+
+def parser():
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument('--json', action='store_true', default=argparse.SUPPRESS,
+                        help='emit machine-readable JSON (one object per update)')
+    common.add_argument('--no-color', action='store_true', default=argparse.SUPPRESS,
+                        help='disable ANSI and animated output')
+    p = argparse.ArgumentParser(prog='fast-transfer', parents=[common],
+                                description='Public data transfers  /  local HTTPS and private orders',
+                                epilog='Start offline with fast-transfer demo')
+    p.add_argument('--version', action='version', version='%(prog)s ' + VERSION)
+    sub = p.add_subparsers(dest='command')
+    sub.add_parser('demo', parents=[common], help='preview a simulated order offline')
+    doctor = sub.add_parser('doctor', parents=[common], help='check local download prerequisites offline')
+    doctor.add_argument('directory', type=Path, nargs='?', default=Path.cwd(),
+                        help='existing parent of a future download directory')
+    for name, message in [('tui', 'fullscreen order dashboard (try --demo)'),
+                          ('check', 'review a manifest offline'), ('download', 'download and verify locally'),
+                          ('submit', 'submit an order to the private API'), ('status', 'inspect or watch an order')]:
+        cmd = sub.add_parser(name, parents=[common], help=message, allow_abbrev=False)
+        if name in ('submit', 'status', 'tui'):
+            if name == 'tui':
+                cmd.add_argument('orders', nargs='*', metavar='ORDER_ID')
+                cmd.add_argument('--demo', action='store_true', help='simulate multiple orders offline')
+                cmd.add_argument('--once', action='store_true', help='print one snapshot and exit')
+                cmd.add_argument('--service', type=Path, help='trusted local xtransfer script for queue controls')
+                cmd.add_argument('--state', type=Path, help='existing private service state directory')
+            else:
+                cmd.add_argument('order', metavar='ORDER_ID')
+            cmd.add_argument('--api', default=os.getenv('FAST_TRANSFER_API', 'http://127.0.0.1:8765'),
+                             help='API origin (FAST_TRANSFER_API)')
+            cmd.add_argument('--token-file', default=os.getenv('FAST_TRANSFER_TOKEN_FILE'),
+                             help='private token file (FAST_TRANSFER_TOKEN_FILE)')
+        if name not in ('status', 'tui'):
+            cmd.add_argument('manifest', type=Path, metavar='MANIFEST')
+        if name == 'status':
+            cmd.add_argument('--watch', action='store_true', help='refresh every 3s until stopped or complete')
+        if name == 'download':
+            cmd.add_argument('-o', '--output-dir', type=Path, required=True, help='new directory')
+            cmd.add_argument('--max-file-bytes', type=int, default=1024**3, help='default 1 GiB')
+            cmd.add_argument('--timeout', type=int, default=1800, help='seconds per file (default 1800)')
+    return p
+
+
+def run(args, display):
+    if args.command == 'tui':
+        from . import tui
+        return tui.run(args, display, size)
+    if args.command == 'demo':
+        demo(display)
+        return 0
+    if args.command == 'doctor':
+        volume = DiskProbe().directory(args.directory, writable=True)
+        preflight_workspace(args.directory)
+        ca_count = ssl.create_default_context().cert_store_stats()['x509_ca']
+        # OpenSSL loads capath certificates only on demand during a handshake.
+        if not ca_count and not ssl.get_default_verify_paths().capath:
+            raise InputProblem('empty_ca_store', 'manual_review')
+        display.result({'status': 'local_ready', 'python': sys.version.split()[0],
+                        'free_bytes': volume.free, 'ca_count': ca_count})
+        return 0
+    if args.command == 'status':
+        previous = None
+        while True:
+            view = client.request(args.api, args.token_file, args.order)
+            if view != previous:
+                display.order(view)
+                previous = view
+            if not args.watch or view['state'] not in ('ready', 'admitting'):
+                return 2 if view['state'] == 'held' else 0
+            time.sleep(3)
+
+    manifest = load_manifest(args.manifest)
+    report = assess(manifest)
+    if report['status'] == 'accepted':
+        entries = manifest['files']
+        report['total_bytes'] = sum(e['size'] for e in entries)
+    if args.command == 'check' or report['status'] != 'accepted':
+        display.result(report)
+        return {'accepted': 0, 'rejected': 1, 'manual_review': 2}[report['status']]
+    if args.command == 'submit':
+        display.result(client.request(args.api, args.token_file, args.order, manifest))
+        return 0
+
+    if not 0 < args.timeout <= 2**31-1:
+        raise InputProblem('invalid_download_budget')
+    if any(e['size'] > args.max_file_bytes for e in entries):
+        raise InputProblem('file_budget_exceeded', 'manual_review')
+    if not display.json:
+        print(display.title('Local download'))
+    files = []
+    for event in download_batch(entries, args.output_dir, args.max_file_bytes, BackendNeeds.source_only(),
+                                timeout=args.timeout, progress=display.progress):
+        if event.get('status') == 'source_verified':
+            files.append(event)
+            display.lines = 0
+    display.result({'status': 'source_verified', 'total_bytes': report['total_bytes'],
+                    'files': files})
+    return 0
+
+
+def main(argv=None):
+    p = parser()
+    args = p.parse_args(argv)
+    display = Display(args)
+    if args.command is None:
+        print(display.title(VERSION))
+        print('    Public data transfers\n')
+        for name, label in [('tui', 'Monitor orders  /  try tui --demo'),
+                            ('demo', 'Preview transfer stages offline'), ('doctor', 'Test local setup'),
+                            ('check', 'Review a manifest'), ('download', 'Fetch and verify local files'),
+                            ('submit', 'Queue an order'), ('status', 'Watch confirmed parts')]:
+            print('    ' + display.paint(f'{name:<12}') + label)
+        print('\n    fast-transfer COMMAND --help')
+        return 0
+    try:
+        return run(args, display)
+    except KeyboardInterrupt:
+        return 130
+    except InputProblem as exc:
+        display.result({'status': exc.status, 'reason': exc.code})
+        return 2 if exc.status == 'manual_review' else 1
+    except FileExistsError:
+        display.result({'status': 'rejected', 'reason': 'output_exists'})
+        return 1
+    except (OSError, http.client.HTTPException, ValueError, RecursionError, OverflowError):
+        display.result({'status': 'manual_review', 'reason': 'local_io_or_network_failure'})
+        return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -16,7 +16,7 @@ from .space import (BackendNeeds, SpaceGuard, SpaceProblem, RESERVE,
                     SOURCE_OVERHEAD, preflight_workspace)
 
 
-def download_verified(entry, path, max_bytes, reserve=RESERVE, timeout=300, space_guard=None):
+def download_verified(entry, path, max_bytes, reserve=RESERVE, timeout=300, space_guard=None, *, progress=None):
     require_accepted({'schema_version': 1, 'files': [entry]})
     if type(max_bytes) is not int or max_bytes <= 0 or reserve < RESERVE or timeout <= 0:
         raise InputProblem('invalid_download_budget')
@@ -67,6 +67,8 @@ def download_verified(entry, path, max_bytes, reserve=RESERVE, timeout=300, spac
                 total += len(data)
                 md5.update(data)
                 sha.update(data)
+                if progress is not None:
+                    progress(total)
             output.flush()
             os.fsync(output.fileno())
         if total != expected:
@@ -86,6 +88,33 @@ def download_verified(entry, path, max_bytes, reserve=RESERVE, timeout=300, spac
             response.close()
         if connection is not None:
             connection.close()
+
+
+def download_batch(entries, output_dir, max_file_bytes, needs, *, backend_dir=None,
+                   expected_layout='auto', timeout=300, progress=None):
+    """Stream admission and durable file receipts to either command-line entry."""
+    preflight_workspace(output_dir.parent, backend_dir)
+    output_dir.mkdir(mode=0o700, parents=False, exist_ok=False)
+    receipts = output_dir / '.receipts'
+    receipts.mkdir(mode=0o700)
+    guard = SpaceGuard({e['name']: e['size'] for e in entries}, output_dir, needs,
+                       backend_dir, source_extra_files=[receipts / (str(i)+'.json') for i in range(len(entries))],
+                       expected_layout=expected_layout)
+    admission = guard.check('download')
+    yield {'event': 'space_admission', **admission}
+    for index, e in enumerate(entries):
+        callback = progress(index, e) if progress else None
+        result = download_verified(e, output_dir / e['name'], max_file_bytes, space_guard=guard,
+                                   timeout=timeout, progress=callback)
+        record = json.dumps({'file': e['name'], **result}, indent=2).encode()
+        guard.check('download', growth={'source_extra': len(record)})
+        fd = os.open(receipts / (str(index) + '.json'), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'wb') as f:
+            f.write(record)
+            f.flush()
+            os.fsync(f.fileno())
+        guard.check('download')
+        yield {'file': e['name'], **result}
 
 
 def main():
@@ -112,26 +141,9 @@ def main():
         needs = BackendNeeds(a.backend, overhead, a.upload_temp_bytes,
                              a.readback_temp_bytes, a.readback_mode)
         needs.validate()
-        preflight_workspace(a.output_dir.parent, a.backend_dir)
-        a.output_dir.mkdir(mode=0o700, parents=False, exist_ok=False)
-        receipts = a.output_dir / '.receipts'
-        receipts.mkdir(mode=0o700)
-        guard = SpaceGuard({e['name']: e['size'] for e in entries}, a.output_dir, needs,
-                           a.backend_dir, source_extra_files=[receipts / (str(i)+'.json') for i in range(len(entries))],
-                           expected_layout=a.expected_layout)
-        admission = guard.check('download')
-        print(json.dumps({'event': 'space_admission', **admission}))
-        for index, e in enumerate(entries):
-            result = download_verified(e, a.output_dir / e['name'], a.max_file_bytes, space_guard=guard)
-            record = json.dumps({'file': e['name'], **result}, indent=2).encode()
-            guard.check('download', growth={'source_extra': len(record)})
-            fd = os.open(receipts / (str(index) + '.json'), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, 'wb') as f:
-                f.write(record)
-                f.flush()
-                os.fsync(f.fileno())
-            guard.check('download')
-            print(json.dumps({'file': e['name'], **result}))
+        for event in download_batch(entries, a.output_dir, a.max_file_bytes, needs,
+                                    backend_dir=a.backend_dir, expected_layout=a.expected_layout):
+            print(json.dumps(event))
         return 0
     except InputProblem as exc:
         result = {'status': exc.status, 'reason': exc.code}
