@@ -11,7 +11,9 @@ from ft_public_worker import InputProblem, require, windows_digest
 
 # The worker must positively identify a source failure. A broken SSH session
 # or an ambiguous PUT never qualifies, even when it looks like a timeout.
-TRANSIENT = frozenset(
+HTTP_TRANSIENT = frozenset({"source-throttled", "source-unavailable"})
+HTTP_HOLD = frozenset({"source-http-rejected", "source-retry-invalid"})
+TRANSIENT = HTTP_TRANSIENT | frozenset(
     {
         "short-source",
         "source-connection",
@@ -22,12 +24,12 @@ TRANSIENT = frozenset(
         "IncompleteRead",
     }
 )
-SEND_TRANSIENT = frozenset(
+SEND_TRANSIENT = HTTP_TRANSIENT | frozenset(
     {"short-source", "source-connection", "ConnectionRefusedError", "source-space"}
 )
 # Only definitive read-side rejections qualify. Ambiguous writes and
 # conflicting storage inventories must stay fenced for reconciliation.
-SOURCE_HOLD = frozenset(
+SOURCE_HOLD = HTTP_HOLD | frozenset(
     {
         "source_access_denied",
         "source-access-denied",
@@ -47,6 +49,10 @@ def failure_class(reason):
         return "capacity"
     if reason == "short-source" or reason == "IncompleteRead":
         return "source-truncated"
+    if reason in HTTP_TRANSIENT:
+        return reason
+    if reason in HTTP_HOLD:
+        return "source-http"
     if reason in TRANSIENT:
         return "source-connection"
     if reason in ("source_access_denied", "source-access-denied"):
@@ -79,14 +85,17 @@ def check_retry(d):
         require(time.time() >= retry["at"], "retry-pending")
 
 
-def source_retry(d, log, reason, *, exhausted=None):
+def source_retry(d, log, error, *, exhausted=None):
+    reason = error.code
+    retry_after = getattr(error, "retry_after", 0)
     previous = d.get("retry", {})
     attempt = previous.get("attempt", 0) + 1
     if attempt > len(DELAYS) + 1:
         # A new scheduling cycle starts only after the persisted cooldown.
         attempt = 1
-    final = reason == "source-space" or attempt > len(DELAYS)
-    delay = COOLDOWN if final else DELAYS[attempt - 1]
+    # Do not sleep while holding a shared slot for a server-directed delay.
+    final = reason in ("source-space", "source-throttled") or retry_after > 0 or attempt > len(DELAYS)
+    delay = max(COOLDOWN, retry_after) if final else DELAYS[attempt - 1]
     d["retry"] = dict(
         reason=reason, category=failure_class(reason), attempt=attempt, at=time.time() + delay
     )

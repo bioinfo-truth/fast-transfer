@@ -1,5 +1,7 @@
 """Credential-free public HTTPS GET, with per-hop DNS checks and pinned sockets."""
+from email.utils import formatdate, parsedate_to_datetime
 import http.client
+import math
 import ipaddress
 import socket
 import ssl
@@ -7,6 +9,37 @@ import time
 import urllib.parse
 
 from .intake import InputProblem, public_url
+
+
+MAX_RETRY_AFTER = 86400
+
+
+def _retry_delay(value):
+    """Normalize only delta-seconds or an unambiguous IMF-fixdate. Never log headers."""
+    if value is None:
+        return 0
+    if not isinstance(value, str) or len(value) > 64:
+        return None
+    value = value.strip()
+    if value.isascii() and value.isdecimal():
+        delay = int(value)
+    else:
+        try:
+            instant = parsedate_to_datetime(value)
+            if instant.tzinfo is None or formatdate(instant.timestamp(), usegmt=True) != value:
+                return None
+            delay = max(0, math.ceil(instant.timestamp() - time.time()))
+        except (ValueError, TypeError, OverflowError, OSError):
+            return None
+    return delay if delay <= MAX_RETRY_AFTER else None
+
+
+class SourceHTTPStatus(InputProblem):
+    """Keep the generic public error code for non-relay download callers."""
+    def __init__(self, response):
+        super().__init__('source_http_status', 'manual_review')
+        self.http_status = response.status
+        self.retry_after = _retry_delay(response.getheader('Retry-After'))
 
 
 def public_addresses(host):
@@ -88,7 +121,7 @@ def open_public(url, deadline, max_redirects=3, *, byte_range=None, if_match=Non
             if response.status == 412:
                 raise InputProblem('source_changed', 'manual_review')
             if response.status != (206 if byte_range is not None else 200):
-                raise InputProblem('source_http_status', 'manual_review')
+                raise SourceHTTPStatus(response)
             return response, connection, hop
         except BaseException:
             if response is not None:

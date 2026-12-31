@@ -60,6 +60,18 @@ class SafeHTTPTests(unittest.TestCase):
                 self.assertTrue(response.closed)
                 c.close.assert_called_once()
 
+    def test_retry_after_is_bounded_and_does_not_disclose_raw_headers(self):
+        for raw, delay in [(None, 0), ('0', 0), ('86400', 86400), ('86401', None),
+                           ('-1', None), ('1, 2', None), ('9'*200, None),
+                           ('Thu, 01 Jan 1970 00:00:00 GMT', 0),
+                           ('Thu, 01 Jan 1970 00:00:00 GMT, 10', None), ('SECRET', None)]:
+            with self.subTest(raw=raw):
+                response = Response(status=503, headers={'Retry-After': raw} if raw else {})
+                err = net.SourceHTTPStatus(response)
+                self.assertEqual(err.code, 'source_http_status')
+                self.assertEqual(err.retry_after, delay)
+                self.assertNotIn('SECRET', repr(vars(err)))
+
     def test_invalid_range_or_version_rejected_before_dns(self):
         with patch.object(net, 'public_addresses', side_effect=AssertionError('DNS')):
             for bounds, tag in [((True, 4), None), ((4, 3), None), ((0, 1), 'bad\r\nheader'),

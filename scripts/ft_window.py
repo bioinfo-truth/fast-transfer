@@ -34,6 +34,8 @@ from ft_public_worker import (
     InputProblem,
 )
 
+from fast_transfer.safe_http import SourceHTTPStatus
+
 Mi = 1024**2
 
 
@@ -78,10 +80,34 @@ def endpoint(cap, key):
     ), u.path + "?" + u.query
 
 
+def open_source(url, deadline, **options):
+    """Classify only GET responses. A storage response must never enter this path."""
+    try:
+        return open_public(url, deadline, **options)
+    except SourceHTTPStatus as exc:
+        if options.get("byte_range") is not None and exc.http_status in (200, 416):
+            raise InputProblem("wrong-range") from None
+        if exc.http_status not in (408, 429, 500, 502, 503, 504):
+            raise InputProblem("source-http-rejected") from None
+        if exc.retry_after is None:
+            raise InputProblem("source-retry-invalid") from None
+        reason = "source-throttled" if exc.http_status == 429 else "source-unavailable"
+        problem = InputProblem(reason)
+        problem.retry_after = exc.retry_after
+        raise problem from None
+
+
+def error_reply(exc):
+    result = dict(error=exc.code if isinstance(exc, InputProblem) else type(exc).__name__)
+    if result["error"] in ("source-throttled", "source-unavailable"):
+        result["retry_after"] = exc.retry_after
+    return result
+
+
 def probe(url, expected):
     name = validate(url)
     pub = published(url, name) if not expected else None
-    r, c, _ = open_public(url, time.monotonic() + 30, max_redirects=3)
+    r, c, _ = open_source(url, time.monotonic() + 30, max_redirects=3)
     try:
         require(
             r.getheader("Content-Encoding", "identity") == "identity"
@@ -130,7 +156,7 @@ class SourceWindow:
         start = q["pos"] + self.offset
         end = q["pos"] + q["length"] - 1
         ranged = bool(self.offset or m["size"] > q["length"])
-        self.response, self.connection, _ = open_public(
+        self.response, self.connection, _ = open_source(
             q["url"],
             time.monotonic() + 60,
             max_redirects=3,
@@ -550,5 +576,5 @@ if __name__ == "__main__":
     try:
         print(json.dumps(main(json.loads(sys.stdin.buffer.read(65536)))))
     except Exception as e:
-        print(json.dumps(dict(error=e.code if isinstance(e, InputProblem) else type(e).__name__)))
+        print(json.dumps(error_reply(e)))
         sys.exit(1)

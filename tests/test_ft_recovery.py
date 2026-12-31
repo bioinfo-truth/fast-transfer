@@ -253,6 +253,46 @@ class Recovery(unittest.TestCase):
         self.assertEqual(self.store.puts.count((self.a, 1)), 1)
         self.assertEqual(len(self.store.created), 2)
 
+    def test_untrusted_retry_delay_cannot_clear_inflight_puts(self):
+        normal = self.rpc
+        bad_reply = {"error": "source-unavailable"}
+
+        def malformed(role, request):
+            if request["op"] == "send":
+                return bad_reply
+            return normal(role, request)
+
+        self.rpc = malformed
+        with self.assertRaisesRegex(InputProblem, "worker-invalid-retry"):
+            self.run_job(self.a)
+        self.assertEqual(self.grant()["active"], identity(self.a))
+        state = json.loads((self.root / (identity(self.a) + ".json")).read_bytes())
+        self.assertEqual(state["event"], "parts-requested")
+        self.assertTrue(state["window"]["inflight"])
+        self.assertNotIn("retry", state)
+        self.assertFalse(self.store.aborts)
+
+    def test_reprobe_throttle_preserves_charged_window_until_resumption(self):
+        self.send_errors = ["short-source"]
+        normal = self.rpc
+
+        def throttle(role, request):
+            if self.store.puts and request["op"] == "probe":
+                return {"error": "source-throttled", "retry_after": 600}
+            return normal(role, request)
+
+        with patch.object(self, "rpc", side_effect=throttle):
+            with self.assertRaisesRegex(InputProblem, "source-throttled"):
+                self.run_job(self.a)
+        self.assertIsNone(self.grant()["active"])
+        self.assertEqual(self.grant()["retained"][identity(self.a)]["bytes"], self.sizes[self.a])
+        self.assertEqual(cli.transfer(self.a, None, "status")["next_retry"], self.now + 600)
+        self.run_job(self.b)
+        self.advance(600)
+        self.run_job(self.a)
+        self.assertEqual(self.store.puts.count((self.a, 1)), 1)
+        self.assertEqual(self.delivered, [self.b, self.a])
+
     def test_probe_failure_during_resume_is_bounded(self):
         self.send_errors = ["short-source"]
         self.probe_errors = [None, "ConnectionRefusedError", "TimeoutError"]

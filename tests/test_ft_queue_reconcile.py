@@ -56,6 +56,45 @@ class ReconcileQueue(RelayFixture):
         self.assertEqual(self.ledger(), before)
         self.assertFalse(self.cloud.puts)
 
+    def test_unconfirmed_storage_response_overrides_previous_source_backoff(self):
+        self.interrupt = True
+        with self.assertRaisesRegex(InputProblem, "short-source"):
+            self.submit(self.first)
+        self.now += 301
+        self.interrupt = False
+        endpoint = self.endpoint
+
+        def storage_503(cap, key):
+            conn, path = endpoint(cap, key)
+            if isinstance(cap, list):
+                # Simulate the bytes arriving, followed by an ambiguous 503.
+                send = conn.request.side_effect
+
+                def unconfirmed(*args, **kwargs):
+                    send(*args, **kwargs)
+                    conn.getresponse.return_value.status = 503
+
+                conn.request.side_effect = unconfirmed
+            return conn, path
+
+        with (
+            patch.object(worker, "endpoint", side_effect=storage_503),
+            self.assertRaisesRegex(InputProblem, "part-unconfirmed"),
+        ):
+            self.submit(self.first)
+        before = self.ledger()
+        self.assertEqual(before["active"], identity(self.first))
+        for mode in ("status", "budget"):
+            result = cli.transfer(self.first, None, mode)
+            self.assertEqual(result["reason"], "part-outcome-unknown")
+            self.assertEqual(result["recovery"], "reconcile-object-and-upload")
+            self.assertNotIn("next_retry", result)
+        with self.assertRaisesRegex(PermissionError, "part-outcome-unknown"):
+            self.submit(self.first)
+        self.assertEqual(self.ledger(), before)
+        self.assertEqual([i for _, i in self.cloud.puts], [1, 2])
+        self.assertFalse(self.cloud.aborts)
+
     def test_lost_abort_receipt_needs_explicit_reentry_and_confirmed_absence(self):
         abort = self.cloud.abort_multipart_upload
 

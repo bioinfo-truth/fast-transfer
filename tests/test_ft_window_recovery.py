@@ -51,6 +51,14 @@ class WindowRecovery(unittest.TestCase):
             self.send(b"1234efgh")
         self.endpoint.assert_not_called()
 
+    def test_storage_service_error_never_becomes_source_retry(self):
+        for status in (429, 503):
+            with self.subTest(status=status):
+                self.conn.getresponse.return_value.status = status
+                with self.assertRaisesRegex(ValueError, "part-unconfirmed"):
+                    self.send(self.payload)
+        self.assertEqual(self.conn.request.call_count, 2)
+
     def test_timeout_during_put_is_not_a_source_failure(self):
         self.conn.getresponse.side_effect = TimeoutError()
         with self.assertRaisesRegex(ValueError, "part-outcome-unknown"):

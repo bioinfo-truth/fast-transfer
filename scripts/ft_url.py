@@ -71,10 +71,16 @@ def status(d):
             verified_bytes=d.get("pos", 0),
             size=d.get("meta", {}).get("size"),
         )
-        if d["event"] == "abort-requested":
+        from ft_dynamic import UNCERTAIN
+
+        # A later uncertain write supersedes any previous source retry timer.
+        # Keep explicit failure evidence, except during an unresolved abort.
+        if d["event"] == "abort-requested" or (
+            d.get("window") and d["event"] in UNCERTAIN and not d.get("failure")
+        ):
             return dict(
                 result,
-                reason="cleanup-unknown",
+                reason=UNCERTAIN[d["event"]],
                 failure="reconciliation-required",
                 recovery="reconcile-object-and-upload",
             )
@@ -190,7 +196,7 @@ def transfer(url, expected, mode, *, cut=False, publisher_md5=None, claim=None):
                     raise
                 category = failure_class(exc.code)
                 rebound = exc.code == "binding" and d["event"] in ("object-bound", "window-verified")
-                if rebound or category in ("source-denied", "integrity") or exc.code in {
+                if rebound or category in ("source-denied", "source-http", "integrity") or exc.code in {
                     "part-outcome-unknown",
                     "completion-unknown",
                     "reconcile-create",

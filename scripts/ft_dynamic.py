@@ -11,8 +11,10 @@ from contextlib import nullcontext
 from pathlib import Path
 from ft_public_worker import identity, require, save, InputProblem, windows_digest
 from ft_account import TIER, authorized, check_account, project_peak
+from fast_transfer.safe_http import MAX_RETRY_AFTER
 from ft_recovery import (
     COOLDOWN,
+    HTTP_TRANSIENT,
     TRANSIENT,
     SEND_TRANSIENT,
     SOURCE_HOLD,
@@ -284,7 +286,17 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                 dict(op=op, url=url, **kw),
             )
             if "error" in reply:
-                raise InputProblem(reply["error"])
+                problem = InputProblem(reply["error"])
+                if problem.code in HTTP_TRANSIENT:
+                    delay = reply.get("retry_after")
+                    require(
+                        op in ("probe", "send")
+                        and type(delay) is int
+                        and 0 <= delay <= MAX_RETRY_AFTER,
+                        "worker-invalid-retry",
+                    )
+                    problem.retry_after = delay
+                raise problem
             return reply
 
         if d.get("event") in (
@@ -306,7 +318,7 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                 except InputProblem as exc:
                     if exc.code not in TRANSIENT:
                         raise
-                    source_retry(d, log, exc.code)
+                    source_retry(d, log, exc)
             d.pop("retry", None)
             if budget.d.get("scope"):
                 require(meta["size"] == budget.d["scope"]["sizes"][n], "manifest-length")
@@ -522,7 +534,7 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                                 raise
                             if exc.code not in TRANSIENT:
                                 raise
-                            source_retry(d, log, exc.code, exhausted=defer)
+                            source_retry(d, log, exc, exhausted=defer)
                             continue
                     # Only reclaim a parked slot after revalidating its inventory,
                     # source and receiver. A conflict must not starve other jobs.
@@ -569,7 +581,7 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                         if exc.code not in SEND_TRANSIENT:
                             raise
                         w.pop("inflight")
-                        source_retry(d, log, exc.code, exhausted=defer)
+                        source_retry(d, log, exc, exhausted=defer)
                         continue
                     d.pop("retry", None)
                     w.pop("inflight")
