@@ -20,6 +20,8 @@
 
 **云端代下载作为三类任务共用的底层传输能力。** 按任务需要复用已有海外 VPS、R2 临时中转和网盘交付流程。能直接下载时，用户无需先部署 VPS 或配置 R2。云端路径的既有验证范围见 [R2 多文件与多订单](https://github.com/bioinfo-truth/fast-transfer/wiki/R2-Multi-Order)。三类输入与已有传输流程的端到端接入仍需验收。
 
+**首版传输引擎**优先完善自研切片传输能力，暂不接入 Aspera。数据来源与传输方式分别选择，保留从 ENA 获取 FASTQ.gz 的常规路径。详见[切片传输引擎验收建议](https://github.com/bioinfo-truth/fast-transfer/wiki/First-Release#切片传输引擎)。
+
 #### 测序数据默认交付内容
 
 **首版将 [NCBI SRA](https://www.ncbi.nlm.nih.gov/sra/) 纳入测序数据下载。** SRA 是收录原始测序数据的归档库，用户按 Run 编号（如 SRR）或关联的 BioProject 编号（如 PRJNA）获取数据。单个 Run 可直接下载，无需安装整库。下文的 `.sra` 指归档文件格式。

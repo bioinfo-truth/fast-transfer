@@ -6,6 +6,8 @@
 
 **已确认采用[方案 B](https://github.com/bioinfo-truth/fast-transfer/wiki/First-Release#首发范围)。** 首发包括自动加速、断点续传、校验和可靠清理，提供 CLI、全屏 TUI、Web 控制台、JSON 输出及 MCP 接口，支持跨平台单文件、SSH 自动部署和 Docker Compose。多节点调度、实验室团队权限与官方托管服务安排在后续版本。
 
+**传输开发优先级**已确定。首版优先完善[自研切片传输引擎](https://github.com/bioinfo-truth/fast-transfer/wiki/First-Release#切片传输引擎)，暂不接入 Aspera。建议优先验证断流恢复、源文件变化、并行任务互不阻塞和中转清理。
+
 首版计划支持按编号下载公开测序数据，通过公开链接加速下载科研文件，以及按名称和版本下载并校验生信数据库文件。数据库安装、索引构建和更新由下游流程工具负责。三类任务按需复用已有云端代下载和交付能力。详见[首版范围与验收边界](https://github.com/bioinfo-truth/fast-transfer/wiki/Product-and-Architecture#科研下载客户端首版范围)。
 
 > 2026-11-11最终验收：既定人工录单、单账号/单worker、审核manifest、官方SDK/API及境内人工原生分享MVP已逐项核对；两个不同真实任务本人领取确认、失败恢复/资源保护/逐文件清理、运行包和操作入口有证据。完整验收表见仓库docs/mvp-final-acceptance.md。生产SLA、长期运行、worker真实ENOSPC/OOM、自动刷新、收费/淘宝等不在已验收承诺内；后置性能工作和相关边界Issue继续开放，不合并草稿PR，不解除此前受阻操作限制。
