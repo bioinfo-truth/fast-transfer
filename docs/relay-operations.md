@@ -12,12 +12,14 @@ umask 077
 : "${REVISION:?set approved full revision}"
 test "$(git rev-parse HEAD)" = "$REVISION"
 test -z "$(git status --porcelain)"
-python3 -B -m unittest discover -s tests -p 'test_ft*.py'
-python3 -B -m unittest discover -s tests
-stage="$(mktemp -d)/release"
-python3 -B scripts/build-relay-release.py "$stage"
-python3 -B scripts/build-relay-release.py --verify "$stage"
+out="$(mktemp -d)/artifacts"
+python3 -ISB scripts/check-m1-release.py "$out"
+(cd "$out" && sha256sum --check SHA256SUMS)
 ```
+
+在 Linux 上运行，需 Git、Python 3.12 以上、libseccomp、Landlock TCP 支持和 OpenSSL，以及下方演练所需的基线提交。命令会在临时目录从本地 Git 对象检出当前 HEAD，只运行该提交中的测试。工作区改动不参与构建。默认执行禁网中转测试、本机 HTTPS 断流测试、切换和回滚演练。附加 `--full` 可在已有固定版本 SDK 编码器时运行完整禁网与回环测试，编码器摘要须与[验证记录](validation/sdk-codec-2026-11-11.json)匹配。
+
+产物目录必须是新目录。成功后包含两个分别校验的压缩包、`SHA256SUMS` 和记录提交号与测试结果的 `verification.json`。常规包解压后为 `release/`，操作员包解压后为 `operator/`。仅在命令成功、报告完整且核对可信版本后使用。该命令不会安装服务或接触运行环境。
 
 构建器仅提取提交内的文件，生成 `release.json`。在目标机以同一可信提交重跑校验，核对总摘要、文件集合和逐文件 SHA-256。控制端用 `-IB` 调用 `scripts/ft_url.py`，保持同级的 `fast_transfer/` 包。验证实际导入路径和摘要，不能只检查工作目录的 Git 版本。
 

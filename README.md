@@ -11,6 +11,10 @@
 - [蛋白真实任务](docs/protein-pilot-2026-11-11.md)、[鼠多文件真实任务](docs/mouse-pilot-2026-11-11.md)、[源/令牌/空间故障](docs/source-token-faults-2026-11-11.md)
 - [项目 Wiki](https://github.com/bioinfo-truth/fast-transfer/wiki)、[路线图](https://github.com/bioinfo-truth/fast-transfer/wiki/Roadmap)
 
+## M1 分片中转候选版
+
+[部署、预算和断点恢复说明](docs/relay-operations.md)包含本机验收与打包命令。常规包提供分片中转和清理，操作员超时核查工具单独打包。百度 API 上传和分享沿用下方的通用任务流程。候选包未包含凭据、授权、项目调度器或订单数据。
+
 ## 本地只读入口
 
 在已审核仓库、仅使用标准库：
