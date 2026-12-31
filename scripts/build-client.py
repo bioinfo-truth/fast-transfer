@@ -7,7 +7,7 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULES = ('__init__', 'cli', 'client', 'dashboard', 'tui', 'download', 'intake', 'safe_http', 'space')
+MODULES = ('__init__', 'cli', 'client', 'local_jobs', 'dashboard', 'tui', 'download', 'intake', 'safe_http', 'space')
 ENTRY = b"""import sys
 if sys.version_info < (3, 10) or sys.platform != 'linux':
     sys.exit('fast-transfer requires Linux and Python 3.10+')

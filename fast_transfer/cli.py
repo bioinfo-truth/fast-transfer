@@ -9,12 +9,12 @@ import ssl
 import sys
 import time
 
-from . import client
+from . import client, local_jobs
 from .download import download_batch
 from .intake import InputProblem, assess, load_manifest
 from .space import BackendNeeds, DiskProbe, preflight_workspace
 
-VERSION = '0.2.0'
+VERSION = '0.4.0-dev'
 HINTS = {
     'orders_or_demo_required': 'Try fast-transfer tui --demo or provide order IDs.',
     'service_and_state_required': 'Provide both --service /path/to/xtransfer and --state DIR.',
@@ -194,6 +194,7 @@ def parser():
                                 epilog='Start offline with fast-transfer demo')
     p.add_argument('--version', action='version', version='%(prog)s ' + VERSION)
     sub = p.add_subparsers(dest='command')
+    local_jobs.add_parser(sub, common)
     sub.add_parser('demo', parents=[common], help='preview a simulated order offline')
     doctor = sub.add_parser('doctor', parents=[common], help='check local download prerequisites offline')
     doctor.add_argument('directory', type=Path, nargs='?', default=Path.cwd(),
@@ -227,6 +228,8 @@ def parser():
 
 
 def run(args, display):
+    if args.command == 'local':
+        return local_jobs.command(args, display, size)
     if args.command == 'tui':
         from . import tui
         return tui.run(args, display, size)
@@ -292,6 +295,7 @@ def main(argv=None):
         print('    Public data transfers\n')
         for name, label in [('tui', 'Monitor orders  /  try tui --demo'),
                             ('demo', 'Preview transfer stages offline'), ('doctor', 'Test local setup'),
+                            ('local', 'Manage local jobs  /  try local --help'),
                             ('check', 'Review a manifest'), ('download', 'Fetch and verify local files'),
                             ('submit', 'Queue an order'), ('status', 'Watch confirmed parts')]:
             print('    ' + display.paint(f'{name:<12}') + label)
