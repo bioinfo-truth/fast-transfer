@@ -125,6 +125,7 @@ class Dynamic(unittest.TestCase):
     def test_corrupt_window(self):
         base = self.base / "incoming" / ("r2-" + self.n)
         base.mkdir(parents=True)
+        (self.base / "deliveries").mkdir()
         m = dict(size=3, expected=None, verification="transport")
         (base / "data.part").write_bytes(b"bad")
         worker.save(
@@ -138,7 +139,7 @@ class Dynamic(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "transport-hash"):
             window.sink(dict(meta=m, url=self.url, pos=3, op="finish"), "x", self.n)
-        self.assertFalse((self.base / "deliveries").exists())
+        self.assertFalse(list((self.base / "deliveries").iterdir()))
 
     def test_pin(self):
         with self.assertRaisesRegex(ValueError, "destination"):

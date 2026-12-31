@@ -17,6 +17,33 @@ class StorageTests(RelayFixture):
     def base(self):
         return self.root / "incoming" / ("r2-" + identity(self.first))
 
+    def test_missing_or_redirected_delivery_directory_blocks_storage(self):
+        folder = self.root / "deliveries"
+        folder.rmdir()
+        with self.assertRaisesRegex(InputProblem, "receiver-layout"):
+            self.submit(self.first)
+        folder.symlink_to(self.root / "incoming")
+        with self.assertRaisesRegex(InputProblem, "receiver-layout"):
+            self.submit(self.first)
+        self.assertFalse(self.cloud.created or self.base.exists())
+
+    def test_different_delivery_device_blocks_storage(self):
+        folder = self.root / "deliveries"
+        original = Path.stat
+
+        def stat(path, *args, **kwargs):
+            info = original(path, *args, **kwargs)
+            if path == folder:
+                return Mock(st_dev=info.st_dev + 1, st_mode=info.st_mode)
+            return info
+
+        with (
+            patch.object(Path, "stat", stat),
+            self.assertRaisesRegex(InputProblem, "receiver-filesystem"),
+        ):
+            self.submit(self.first)
+        self.assertFalse(self.cloud.created or self.base.exists())
+
     def test_source_space_loss_parks_only_confirmed_parts(self):
         def available(path):
             if not isinstance(path, Path) and self.cloud.puts:
