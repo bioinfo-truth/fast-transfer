@@ -184,6 +184,10 @@ def transfer(url, expected, mode, *, cut=False, publisher_md5=None, claim=None):
             try:
                 run(d, log, rpc, client, ClientError, cut, mode == "owner", claim)
             except InputProblem as exc:
+                if d.get("event") == "abort-requested" and d.get("window", {}).get("aborting"):
+                    # Keep the durable intent. Direct re-entry may check absence,
+                    # but the queue must not infer success from a retry timer.
+                    raise
                 category = failure_class(exc.code)
                 if category in ("source-denied", "integrity") or exc.code in {
                     "part-outcome-unknown",
