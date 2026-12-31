@@ -240,6 +240,29 @@ def boundary_report(output, count):
     return report
 
 
+def downstream_suite(root, task):
+    """Bridge only the unpacked runtimes, rejecting conflicting package files."""
+    relay = root.parent / "extracted" / "release"
+    stage = root.parent / "downstream"
+    shutil.copytree(task, stage)
+    for folder in ("scripts", "fast_transfer"):
+        for src in (relay / folder).glob("*.py"):
+            dst = stage / folder / src.name
+            if not dst.exists():
+                shutil.copy(src, dst)
+            elif digest(src) != digest(dst):
+                raise SystemExit("incompatible relay and Task modules")
+    for path in (
+        "tests/support/rehearse_downstream_failure.py",
+        "tests/test_ft_account.py",
+        "tests/test_ft_expiry.py",
+        "tests/test_ft_recovery.py",
+        "tests/test_ft_relay_delivery.py",
+    ):
+        shutil.copyfile(root / path, stage / path)
+    return suite(stage, ISOLATED, "support.rehearse_downstream_failure")
+
+
 def task_package(root, output, revision, sdk_license, sdk, *, study=False):
     archive = output / f"fast-transfer-task-{revision[:7]}.tar.gz"
     info = json.loads(
@@ -309,6 +332,7 @@ def task_package(root, output, revision, sdk_license, sdk, *, study=False):
         count=len(expected) - 1,
         manifest_sha256=manifest,
         network_denied=count,
+        downstream_failure=downstream_suite(root, stage),
     )
     if study:
         result = run(
