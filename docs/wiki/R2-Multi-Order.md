@@ -413,3 +413,9 @@ GTDB R232 生产验收的 12 个官方分卷均已经百度网盘写入 NAS，�
 - [日本 DDBJ DRA](https://www.ddbj.nig.ac.jp/faq/en/fastq-not-found-e.html) 已停止为镜像的 NCBI 和 ENA 数据生成 FASTQ。按[格式变更公告](https://www.ddbj.nig.ac.jp/news/en/2026-11-16-e.html)，SRR 和 ERR 镜像自 2026 年 11 月起转向简化质量值的 SRA Lite，不能作为原 FASTQ 的等价替代。直接提交至 DRA 的 DRR 另行核对。
 
 切换前须确认授权和免费预算，核对文件角色、长度、发布方摘要和接收端已验收内容。只有证实为同一字节流且传输工具支持对应偏移时才能沿用断点。不得仅凭运行编号从不同来源拼接。
+
+### 同一账期调整操作限额的本机验证
+
+- [#11](https://github.com/bioinfo-truth/fast-transfer/issues/11) 的[账户快照刷新](https://github.com/bioinfo-truth/fast-transfer/blob/4ed32932ed1042739b7608ecdc2470ff7ccde2cb/docs/relay-operations.md#同一账期调整操作限额)已纳入 [M1 集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20)。账户和项目分别保留本期已扣操作数。项目已用 20 次，上限从 100 次降到 60 次后，最多还可用 40 次。额度用尽时保留原分片，其他有额度的项目仍可在账户余量内运行。
+- `--budget` 在共享锁下从同一份账本取得余额和准入结果。操作员提供的快照可能滞后。旧版本曾调整限额且丢失扣减记录时，升级前须用账单和操作流水核对，无法还原的余量不应授权。
+- 提交 `4ed3293` 在开发服务器通过 696 项禁网测试（含 195 项中转回归）、27 项回环测试和 7 项切换演练。两种发布包均通过 SHA-256 校验。本轮采用合成账本，未查询真实账单、操作云端存储或部署。
