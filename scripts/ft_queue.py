@@ -63,3 +63,30 @@ def transfer(ft, url, expected=None):
         if reason != "ok":
             raise PermissionError(reason)
         return ft.transfer(url, expected, "relay")
+
+
+class DispatchRound:
+    """Order groups by last successful dispatch, with one shared slot per tick.
+
+    The project retains all gates, the per-job last timestamps and the locks.
+    A group with no ready candidate simply passes its turn to the next group.
+    """
+
+    def __init__(self, previous):
+        self.previous = previous
+        self.dispatched = False
+
+    def ordered(self, groups, members):
+        def last_dispatch(group):
+            return max(
+                (self.previous.get(name, {}).get("last", 0) for name in members(group)),
+                default=0,
+            )
+
+        return sorted(groups, key=last_dispatch)
+
+    def start(self, launch, name):
+        if self.dispatched:
+            raise BlockingIOError("relay-busy")
+        launch(name)
+        self.dispatched = True

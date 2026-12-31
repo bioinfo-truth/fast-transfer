@@ -441,3 +441,38 @@ class Recovery(unittest.TestCase):
         self.assertEqual(d["windows"][0][:2], [0, 64 * dyn.Mi])
         self.assertEqual(self.delivered, [self.a])
         self.assertEqual(len(self.store.created), 4)
+
+
+class GroupRotation(unittest.TestCase):
+    def setUp(self):
+        from ft_queue import DispatchRound
+
+        self.new_round = DispatchRound
+        self.groups = {"large": ["first", "next"], "small": ["paused"]}
+        self.previous = {"first": {"last": 10}, "next": {"last": 100}, "paused": {"last": 50}}
+
+    def test_most_recent_member_decides_turn_across_restarts(self):
+        turn = self.new_round(self.previous)
+        self.assertEqual(turn.ordered(self.groups, self.groups.get), ["small", "large"])
+        launches = []
+        turn.start(launches.append, "paused")
+        with self.assertRaisesRegex(BlockingIOError, "relay-busy"):
+            turn.start(launches.append, "next")
+        self.assertEqual(launches, ["paused"])
+        self.previous["paused"]["last"] = 101
+        again = self.new_round(json.loads(json.dumps(self.previous)))
+        self.assertEqual(again.ordered(self.groups, self.groups.get), ["large", "small"])
+
+    def test_group_with_failed_preflight_does_not_take_turn(self):
+        turn = self.new_round(self.previous)
+        calls = []
+        for group in turn.ordered(self.groups, self.groups.get):
+            if group == "small":
+                continue
+            turn.start(calls.append, self.groups[group][0])
+        self.assertEqual(calls, ["first"])
+
+    def test_same_timestamp_uses_stable_order(self):
+        turn = self.new_round({})
+        self.assertEqual(turn.ordered(self.groups, self.groups.get), list(self.groups))
+        self.assertFalse(turn.dispatched)
