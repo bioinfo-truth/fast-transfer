@@ -151,10 +151,47 @@ if __name__ == "__main__":
         help="renew the same approved scope with fresh monthly limits",
     )
     for k in ("byte-months", "a", "b", "seconds"):
-        p.add_argument("--" + k, required=True, type=int)
+        p.add_argument("--" + k, type=int)
     p.add_argument("--biome-owner", action="store_true")
+    p.add_argument("--snapshot", type=Path, help="approved account allowance file")
+    p.add_argument("--manifest", type=Path, help="approved request JSON file")
+    p.add_argument("--manifest-sha256", help="digest supplied by the approving service")
     args = p.parse_args()
-    if args.renew_from is not None:
+    limits = (args.byte_months, args.a, args.b, args.seconds)
+    if args.snapshot or args.manifest or args.manifest_sha256:
+        import ft_account
+        from ft_public_worker import InputProblem
+
+        if (
+            args.urls
+            or args.biome_owner
+            or args.renew_from is not None
+            or any(x is not None for x in limits)
+            or bool(args.snapshot) == bool(args.manifest)
+            or bool(args.manifest) != (args.manifest_sha256 is not None)
+        ):
+            p.error("use --snapshot FILE or --manifest FILE --manifest-sha256 DIGEST")
+        try:
+            if args.snapshot:
+                doc = json.loads(
+                    args.snapshot.read_bytes(), object_pairs_hook=ft_account.unique_fields
+                )
+                result = ft_account.install(B, doc)
+            else:
+                result = ft_account.approve(B, args.manifest.read_bytes(), args.manifest_sha256)
+        except BlockingIOError:
+            print(json.dumps(dict(error="reservation-busy")))
+            sys.exit(75)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(
+                json.dumps(
+                    dict(error=exc.code if isinstance(exc, InputProblem) else "invalid-input")
+                )
+            )
+            sys.exit(1)
+    elif any(x is None for x in limits):
+        p.error("legacy reservation needs --byte-months, --a, --b and --seconds")
+    elif args.renew_from is not None:
         if args.urls or args.biome_owner:
             p.error("renewal cannot change the authorized jobs")
         result = renew(

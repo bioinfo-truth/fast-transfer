@@ -75,7 +75,7 @@ def _check_endpoints(d, rpc):
     )
 
 
-def park_expired_empty(job, journal_sha256, *, gate, rpc, client):
+def park_expired_empty(job, journal_sha256, *, gate, rpc, client, claim=None):
     """Validate one operator-reviewed timeout and return the same MPU to the queue.
 
     gate() must affirm the original order, project admission and absence of
@@ -121,7 +121,12 @@ def park_expired_empty(job, journal_sha256, *, gate, rpc, client):
         dispatched = d["history"][-1][1]
         require(time.time() >= dispatched + CAP_SECONDS + CLOCK_MARGIN, "capability-live")
         require(gate() is True, "operator-check")
-        budget = dyn.Budget(job)
+        require(d.get("approval") == (list(claim) if claim is not None else None), "not-reserved")
+        budget = dyn.Budget(job, claim=claim)
+        if budget.entry:
+            for field, key in (("expected", "sha256"), ("publisher_md5", "md5")):
+                if key in budget.entry:
+                    require(d.get(field) == budget.entry[key], "checksum-conflict")
         grant = budget.d
         hold = dict(nonce=w["nonce"], offset=pos, bytes=length)
         retained = grant.setdefault("retained", {})

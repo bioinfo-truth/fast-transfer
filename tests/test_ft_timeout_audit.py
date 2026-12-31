@@ -180,3 +180,59 @@ class TimeoutAudit(unittest.TestCase):
         with self.assertRaisesRegex(InputProblem, "operator-check"):
             self.parked()
         self.assert_held()
+
+
+class AccountAudit(unittest.TestCase):
+    def test_timeout_reconciliation_requires_original_claim_and_debits_both_ledgers(self):
+        import test_ft_account as shared
+
+        env = shared.Account()
+        self.addCleanup(env.doCleanups)
+        env.setUp()
+        env.register()
+        job = identity(env.first)
+        with (
+            patch.object(shared.worker, "send", side_effect=TimeoutError()),
+            self.assertRaises(TimeoutError),
+        ):
+            env.submit(env.first)
+        raw = (env.root / (job + ".json")).read_bytes()
+        env.now += 2101
+        key = env.cloud.created[0]
+        client = Mock(return_value=(env.cloud, "test"))
+
+        def park(claim):
+            return audit.park_expired_empty(
+                job,
+                hashlib.sha256(raw).hexdigest(),
+                claim=claim,
+                gate=lambda: True,
+                rpc=env.rpc,
+                client=client,
+            )
+
+        before = json.loads(env.ledger.read_bytes())
+        for claim in (None, env.claim[env.second], ("alpha", "approved-alpha", "0" * 64)):
+            with self.assertRaisesRegex(InputProblem, "not-reserved"):
+                park(claim)
+        client.assert_not_called()
+        self.assertEqual(json.loads(env.ledger.read_bytes()), before)
+        env.cloud.list_objects_v2 = Mock(return_value=dict(IsTruncated=False))
+        with (
+            patch.object(
+                env.cloud, "list_parts", return_value=dict(Key=key, UploadId=key, IsTruncated=False)
+            ),
+            patch.object(time, "monotonic", side_effect=lambda: env.now),
+            patch.object(
+                time, "sleep", side_effect=lambda seconds: setattr(env, "now", env.now + seconds)
+            ),
+        ):
+            self.assertTrue(park(env.claim[env.first])["verified_empty"])
+        after = json.loads(env.ledger.read_bytes())
+        self.assertEqual(after["a"], before["a"] - 6)
+        self.assertEqual(after["projects"]["alpha"]["a"], before["projects"]["alpha"]["a"] - 6)
+        self.assertEqual(after["projects"]["beta"], before["projects"]["beta"])
+        self.assertFalse(env.cloud.puts or env.cloud.aborts)
+        self.assertEqual(env.submit(env.second)["state"], "complete")
+        self.assertEqual(env.submit(env.first)["state"], "complete")
+        self.assertEqual(env.cloud.created.count(key), 1)

@@ -85,6 +85,28 @@ class Pool(unittest.TestCase):
         self.assertEqual(dyn.reservation_status(self.ids[0])["reason"], "operations-exhausted")
         self.assertEqual(dyn.reservation_status(self.ids[1])["reason"], "reservation-busy")
 
+    def test_scoped_resume_does_not_reserve_completed_windows_again(self):
+        reserve.reserve_groups(self.groups, 600000000, 500, 500, 7200)
+        job = self.ids[0]
+        grant = dyn.Budget(job)
+        grant.spend(a=487, b=489)
+        self.assertEqual(dyn.reservation_status(job)["reason"], "operations-exhausted")
+        cli.save(
+            self.b / (job + ".json"),
+            dict(
+                n=job,
+                url=self.urls[0],
+                route="r2",
+                event="window-closed",
+                pos=512 * dyn.Mi,
+                spec=dict(width=256 * dyn.Mi),
+                meta=dict(size=650000000),
+            ),
+        )
+        self.assertTrue(dyn.reservation_status(job)["allowed"])
+        grant.spend(a=1)
+        self.assertEqual(dyn.reservation_status(job)["reason"], "operations-exhausted")
+
     def test_legacy_partial(self):
         n = self.ids[0]
         cli.save(
