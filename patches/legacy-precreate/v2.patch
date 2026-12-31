@@ -1,0 +1,33 @@
+--- a/experiments/baidu_oauth_resume.py
++++ b/experiments/baidu_oauth_resume.py
+@@ -29,0 +30,11 @@
++def unique_fields(pairs):
++    obj = dict(pairs)
++    if len(obj) != len(pairs):
++        raise ValueError('duplicate_json_field')
++    return obj
++
++
++def invalid_constant(value):
++    raise ValueError('invalid_json_constant')
++
++
+@@ -116,2 +127,8 @@
+-                raw = r.read(2 * 1024**2)
+-                obj = json.loads(raw)
++                limit = 2 * 1024**2
++                raw = r.read(limit + 1)
++                if len(raw) > limit or getattr(r, 'length', None) not in (0, None):
++                    raise ValueError('incomplete_or_oversize_response')
++                obj = json.loads(raw, object_pairs_hook=unique_fields, parse_constant=invalid_constant)
++                if type(obj) is not dict:
++                    raise ValueError('invalid_control_response')
++                status = getattr(r, 'status', None)
+@@ -123,0 +141 @@
++                and status == 200
+--- a/fast_transfer/r2_live_backend.py
++++ b/fast_transfer/r2_live_backend.py
+@@ -184 +184,2 @@
+-            if (mode == 'precreate' and transport_error is None and code == 1
++            if (mode == 'precreate' and transport_error is None
++                    and type(code) is int and code == 1

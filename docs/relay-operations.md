@@ -1,6 +1,6 @@
 # 分段中转部署与恢复
 
-适用于 [#12](https://github.com/bioinfo-truth/fast-transfer/issues/12)、[#11](https://github.com/bioinfo-truth/fast-transfer/issues/11) 和 [#10](https://github.com/bioinfo-truth/fast-transfer/issues/10) 的限定清单模式。控制器只调度海外读取、Standard 临时存储和接收端校验。旧直连回执可查询，未完成的直连任务保持暂停。不要将此包覆盖到旧版整文件订单服务。
+适用于 [#12](https://github.com/bioinfo-truth/fast-transfer/issues/12)、[#11](https://github.com/bioinfo-truth/fast-transfer/issues/11) 和 [#10](https://github.com/bioinfo-truth/fast-transfer/issues/10) 的限定清单模式。控制器只调度海外读取、Standard 临时存储和接收端校验。旧直连回执可查询，未完成的直连任务保持暂停。不要将此包覆盖到旧版整文件订单服务。旧服务的百度预创建失败清理见[兼容补丁与离线验证](../patches/legacy-precreate/README.md)。
 
 ## 从指定提交重建
 

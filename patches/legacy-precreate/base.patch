@@ -1,0 +1,71 @@
+--- a/experiments/baidu_oauth_resume.py
++++ b/experiments/baidu_oauth_resume.py
+@@ -29,0 +30,4 @@
++class PrecreateRejected(Failure):
++    """An explicit rejection of the precreate request itself."""
++
++
+@@ -118,0 +123,5 @@
++        if (base == API and query == {'method': 'precreate'} and form is not None
++                and type(obj.get('errno')) is int and errno == 20016
++                and 'error_code' not in obj and 'uploadid' not in obj
++                and 'return_type' not in obj and 'fs_id' not in obj):
++            raise PrecreateRejected('api_errno_20016')
+--- a/experiments/r2_order_remote.py
++++ b/experiments/r2_order_remote.py
+@@ -16 +16 @@
+-from baidu_oauth_resume import API, Client, Failure, readback, write_json
++from baidu_oauth_resume import API, Client, Failure, PrecreateRejected, readback, write_json
+@@ -168 +168,4 @@
+-        emit({'kind':'error','reason':reason})
++        record = {'kind': 'error', 'reason': reason}
++        if isinstance(exc, PrecreateRejected):
++            record['failed_method'] = 'precreate'
++        emit(record)
+--- a/fast_transfer/r2_live_backend.py
++++ b/fast_transfer/r2_live_backend.py
+@@ -183,0 +184,4 @@
++            if (mode == 'precreate' and transport_error is None and code == 1
++                    and records == [{'kind': 'error', 'reason': 'api_errno_20016',
++                                     'failed_method': 'precreate'}]):
++                fail('r2_baidu_precreate_rejected')
+@@ -352,0 +357,4 @@
++    def delete_rejected_r2(self, claim, data):
++        # Never fall back to an unconditional delete if the object changed.
++        self._s3('delete_object', Bucket=self.bucket, Key=data['key'], IfMatch=data['r2_etag'])
++
+--- a/fast_transfer/r2_order_runner.py
++++ b/fast_transfer/r2_order_runner.py
+@@ -119,0 +120 @@
++        self.cleanup_pending=False
+@@ -166,2 +167,9 @@
+-                pre=self._operation(c,'baidu_precreate',{'remote':data['remote'],'bytes':entry['size'],
+-                    'blocks':source['blocks']},lambda:self.backend.precreate_baidu(c,data),validate_precreate)
++                try:
++                    pre=self._operation(c,'baidu_precreate',{'remote':data['remote'],'bytes':entry['size'],
++                        'blocks':source['blocks']},lambda:self.backend.precreate_baidu(c,data),validate_precreate)
++                except InputProblem as exc:
++                    if exc.code != 'r2_baidu_precreate_rejected':
++                        raise
++                    from .r2_precreate_cleanup import reconcile_precreate
++                    self.cleanup_pending=True
++                    return reconcile_precreate(s, self.backend, c, rejected=True)
+@@ -271,0 +280,4 @@
++                if self.cleanup_pending:
++                    results.append({'status':'global_hold','reason':reason,
++                                    'r2_cleanup':'pending','delivered':False})
++                    break
+--- a/fast_transfer/r2_service.py
++++ b/fast_transfer/r2_service.py
+@@ -83,0 +84,4 @@
++        from .r2_precreate_cleanup import reconcile_precreate
++        cleaned = reconcile_precreate(store, backend, active)
++        if cleaned is not None:
++            return cleaned
+@@ -131,0 +136,4 @@
++        cleanup = {(request, idx): 'confirmed_missing' if outcome == 'confirmed' else 'pending'
++                   for request, idx, outcome in db.execute(
++                       "SELECT request_id,idx,outcome FROM r2_operations "
++                       "WHERE kind IN ('r2_precreate_cleanup','r2_missing')")}
+@@ -139,0 +148 @@
++                'r2_cleanup':cleanup.get((o['request_id'],f['index'])),
