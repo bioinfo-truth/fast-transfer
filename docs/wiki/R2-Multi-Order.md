@@ -486,3 +486,9 @@ GTDB R232 生产验收的 12 个官方分卷均已经百度网盘写入 NAS，�
 - [M1 集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 用同一份合成 gzip 在 84 和 119 MiB 处持续断流。按[复测步骤](https://github.com/bioinfo-truth/fast-transfer/blob/a4c9ba85db48257bfa56e6242edb5b386bab2d9f/docs/relay-operations.md#本机-https-窗口对比)比较四种窗口。每组均让另一笔订单先完成，原订单恢复后没有重复上传已确认分片，长度、SHA-256、MD5 和 gzip 校验通过。
 - 256 MiB 默认窗口两组分别重读 252 和 357 MiB。32 MiB 窗口降到 60 和 69 MiB，发送端单个临时文件峰值从 64 降到 32 MiB，模拟账本 A / B 扣减从 24 / 11 增至 45 / 40。接收端仍须容纳完整文件。保留默认策略，新任务可按故障频率及操作余量选择上限。
 - 提交 `a4c9ba8` 的两份独立中转包均复现[八组记录](https://github.com/bioinfo-truth/fast-transfer/blob/a4c9ba85db48257bfa56e6242edb5b386bab2d9f/docs/validation/m1-relay-window-study.json)。测试使用回环 HTTPS、模拟存储和模拟时钟，不推算公网速度或实际费用。未部署，云端自然过期仍待验证。
+
+### 暂停后核对原上传
+
+- 在本机用旧中转包和模拟存储复现了四个失败用例。把暂停日志中的原上传编号换成列举别名后，旧版仍允许调度并尝试用别名取消。活动或暂停订单的日志丢失时，旧版预算查询也允许执行。
+- [M1 集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 的 [`68f1fa4`](https://github.com/bioinfo-truth/fast-transfer/blob/68f1fa47457e504732658808b80a4706b78221ce/docs/relay-operations.md#暂停后核对原上传) 把暂停摘要写入账本。预算查询、续传与过期清理共同核对原上传。证据冲突报 `retained-binding`，日志缺失报 `lost-checkpoint`。暂停单保留容量，其他项目仍可按剩余额度运行。活动单缺日志时保留执行名额，等待核对。
+- 本机通过 825 项禁网测试（含 10 项新增回归）、36 项回环测试、10 项发布演练和 7 项模拟存储 SDK 测试。八组窗口对比数据未变。旧记录若两端均无暂停摘要，仍受原有核对能力限制。未部署，未访问真实存储，[#10 的自然过期验证](https://github.com/bioinfo-truth/fast-transfer/issues/10) 仍待完成。
