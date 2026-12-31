@@ -8,7 +8,7 @@
 
 [首版平台与设备角色](https://github.com/bioinfo-truth/fast-transfer/wiki/First-Release#首版平台与设备角色)已确定。Linux x86_64、Linux ARM64、Windows、macOS（仅 Apple Silicon）和 NAS（Docker）均纳入下载、远程管理和常驻服务的验收范围。中转节点仅覆盖 Linux x86_64 和 Linux ARM64。
 
-[首版交付方式](https://github.com/bioinfo-truth/fast-transfer/wiki/First-Release#首版交付方式)已确定。首发覆盖本地目录、远程 Linux 目录、NAS、百度网盘、用户自有 S3 兼容对象存储和临时高速下载链接。
+[首版交付方式](https://github.com/bioinfo-truth/fast-transfer/wiki/First-Release#首版交付方式)已确定。首发覆盖本地目录、远程 Linux 目录、NAS、百度网盘、用户自有 S3 兼容对象存储和临时高速下载链接。未指定云端交付目的地时优先使用已授权的百度网盘，临时链接按需生成。
 
 **传输开发优先级**已确定。首版优先完善[自研切片传输引擎](https://github.com/bioinfo-truth/fast-transfer/wiki/First-Release#切片传输引擎)，暂不接入 Aspera。建议优先验证断流恢复、源文件变化、并行任务互不阻塞和中转清理。
 
