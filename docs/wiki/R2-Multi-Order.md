@@ -510,3 +510,14 @@ GTDB R232 生产验收的 12 个官方分卷均已经百度网盘写入 NAS，�
 - [M1 集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 的[恢复流程和复现步骤](https://github.com/bioinfo-truth/fast-transfer/blob/4b33185e56fd96a72ea26aed763a3ca5d71cfd64/docs/relay-operations.md#窗口关闭与下一窗创建之间的中断)覆盖 [#10](https://github.com/bioinfo-truth/fast-transfer/issues/10)、[#12](https://github.com/bioinfo-truth/fast-transfer/issues/12) 和 [#11](https://github.com/bioinfo-truth/fast-transfer/issues/11)。上一窗删除已确认、进程尚未释放名额时，调度器可在双锁内复核关闭回执，让其他项目继续。窗口身份或分片摘要冲突时保留名额。迟到的对象与上传须重新核查。旧日志缺少关闭回执时，清理器期满后同时检查末窗和可能已打开的下一窗。
 - 新任务取得名额时暂存未发送证明。创建操作扣账时同时清除该证明。只有确认尚未发出请求，才可恢复计划并释放名额。已扣账但回执不明时继续要求核查，不重复创建。续传前仍需回读上一窗，交付另行验收。
 - 在当前开发服务器上，旧包 `6c05e16` 复现 5 个故障，候选包 `4b33185` 均通过。本次新增 14 项回归，覆盖持锁进程退出、重放旧日志、跨项目接手、账户续期和恢复中再次退出。未部署，模拟存储结果不用于判定 R2 自然过期。
+
+### 百度分片边界和同一任务目录的磁盘预算
+
+- [M1 集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 补充 [#4](https://github.com/bioinfo-truth/fast-transfer/issues/4)、[#5](https://github.com/bioinfo-truth/fast-transfer/issues/5) 和 [#13](https://github.com/bioinfo-truth/fast-transfer/issues/13) 的[本机发布包演练](https://github.com/bioinfo-truth/fast-transfer/blob/a7cd1b8d3fb3ffd8c901f9f579fe10ddf09ce28e/docs/versioned-runtime.md#可选的-4-gib-分片恢复演练)。`--task-study` 需要 15 GiB 临时空间。默认单文件策略仍是 1 GiB。仅合成任务显式放宽到 4 GiB，4 MiB 分片下多一个字节就超出 1024 片上限。
+- [首轮记录](https://github.com/bioinfo-truth/fast-transfer/blob/a7cd1b8d3fb3ffd8c901f9f579fe10ddf09ce28e/docs/validation/m1-task-boundary-study.json) 与候选复跑均使用实际 SDK 编码器和两个独立落盘的载荷文件。1023 片确认后工作进程退出，恢复只补末片，合并一次。首次完整回读改动最后一字节被拦截，只读复验通过全长、MD5 和 SHA-256。模拟结果不允许登记真实交付或据此清理源文件。
+- [同一任务目录互斥](https://github.com/bioinfo-truth/fast-transfer/blob/a7cd1b8d3fb3ffd8c901f9f579fe10ddf09ce28e/docs/mvp-task-entry.md#同一任务目录的磁盘预算) 阻止不同订单同时使用同一份可用空间。争用时返回 `task_worker_busy`，其他空闲订单仍可查询。进程退出后释放名额。不同根目录和外部程序仍需独立协调。仅在当前开发服务器禁网验证，未部署或核实真实账户权限。
+
+### 下载进度由脚本跟进
+
+- 保留 M1 开发 Goal 用于实现和验收。日常下载交给[本地轮询脚本](https://github.com/bioinfo-truth/fast-transfer/blob/f09a1f384cc7ea845f8a029d21593b6c16fe572f/docs/relay-operations.md#静默轮询下载进度)跟进。控制端启动一次脚本，默认每 60 秒读取本地订单日志，连续 30 分钟没有新进展时退出。两个时间均可配置。
+- 正常进度保持静默，完成、失败、无法读取或停滞时仅返回一次 JSON。脚本不调用模型、不向存储或接收端发请求、不清理或重试订单。停滞仅说明需要核查。开发服务器上使用合成订单验证，尚未切换运行端。
