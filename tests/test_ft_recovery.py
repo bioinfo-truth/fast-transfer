@@ -447,6 +447,87 @@ class Recovery(unittest.TestCase):
         self.assertEqual(self.grant(), before)
         self.assertEqual(self.store.puts, [(self.a, 1)])
 
+    def interrupt_final_release(self):
+        def crash(path, state):
+            if state.get("active") is None and self.offsets[self.a] == self.sizes[self.a]:
+                raise InterruptedError("ledger release")
+            save(path, state)
+
+        with patch.object(dyn, "save", side_effect=crash):
+            with self.assertRaisesRegex(InterruptedError, "ledger release"):
+                self.run_job(self.a)
+        self.assertEqual(self.grant()["active"], identity(self.a))
+        self.assertFalse(self.store.objects)
+        self.assertFalse(self.delivered)
+        path = self.root / (identity(self.a) + ".json")
+        self.assertEqual(json.loads(path.read_bytes())["event"], "window-closed")
+        return path
+
+    def test_closed_window_recovers_slot_before_finish(self):
+        self.interrupt_final_release()
+        before = self.grant()
+        self.calls.clear()
+        self.run_job(self.a)
+        self.assertEqual(self.calls, [("sink", "finish")])
+        self.assertEqual(self.grant(), dict(before, active=None))
+        self.assertEqual(len(self.store.created), 1)
+        self.run_job(self.b)
+        self.assertEqual(self.delivered, [self.a, self.b])
+
+    def test_closed_window_releases_without_new_storage_operations(self):
+        self.interrupt_final_release()
+        exhausted = dict(self.grant(), a=0, b=0)
+        save(self.root / "allowance.json", exhausted)
+        self.assertTrue(dyn.reservation_status(identity(self.a))["allowed"])
+        self.assertEqual(self.grant(), exhausted)
+        self.calls.clear()
+        self.run_job(self.a)
+        self.assertEqual(self.calls, [("sink", "finish")])
+        self.assertEqual(self.grant(), dict(exhausted, active=None))
+        self.assertEqual(dyn.reservation_status(identity(self.b))["reason"], "operations-exhausted")
+
+    def test_expired_closed_window_cannot_resume(self):
+        self.interrupt_final_release()
+        before = self.grant()
+        self.advance(7201)
+        self.calls.clear()
+        self.assertEqual(dyn.reservation_status(identity(self.a))["reason"], "budget-expired")
+        with self.assertRaisesRegex(InputProblem, "budget-expired"):
+            self.run_job(self.a)
+        self.assertFalse(self.calls)
+        self.assertEqual(self.grant(), before)
+
+    def test_inconsistent_closed_window_keeps_slot(self):
+        path = self.interrupt_final_release()
+        before = self.grant()
+        record = json.loads(path.read_bytes())
+        self.calls.clear()
+        for windows in ([], [[1, self.size_a, "b" * 64, 3]], [[0, self.size_a, "", 3]]):
+            save(path, dict(record, windows=windows))
+            self.assertEqual(dyn.reservation_status(identity(self.a))["reason"], "lost-checkpoint")
+            with self.assertRaisesRegex(InputProblem, "lost-checkpoint"):
+                self.run_job(self.a)
+            self.assertEqual(self.grant(), before)
+            self.assertFalse(self.calls)
+
+    def test_close_cannot_hide_pending_or_inconsistent_prior_windows(self):
+        path = self.interrupt_final_release()
+        before = self.grant()
+        record = json.loads(path.read_bytes())
+        length = record["pos"] // 2
+        rows = [[1, length, "b" * 64, 1], [length, record["pos"] - length, "c" * 64, 1]]
+        self.calls.clear()
+        for updates in (dict(window={}), dict(windows=rows), dict(pos=record["pos"] + 1)):
+            with self.subTest(updates=updates):
+                save(path, dict(record, **updates))
+                self.assertEqual(
+                    dyn.reservation_status(identity(self.a))["reason"], "lost-checkpoint"
+                )
+                with self.assertRaisesRegex(InputProblem, "lost-checkpoint"):
+                    self.run_job(self.a)
+                self.assertEqual(self.grant(), before)
+                self.assertFalse(self.calls)
+
     def test_lost_sink_reply_reenters_same_checkpoint(self):
         rpc = self.rpc
         checkpoints = {}

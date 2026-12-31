@@ -4,7 +4,7 @@ import math
 import re
 import time
 
-from ft_public_worker import InputProblem, require
+from ft_public_worker import InputProblem, require, windows_digest
 
 
 # The worker must positively identify a source failure. A broken SSH session
@@ -165,6 +165,37 @@ def check_parked_parts(d, parts):
     require(current == previous, "part-changed")
     if "audited_prefix" in window:
         require(prefix_proof(d, parts) == window["audited_prefix"], "retained-binding")
+
+
+def closed_windows_proof(d, ledger):
+    """The scheduler and timer must agree before releasing a closed window."""
+    event, history = d.get("event"), d.get("history")
+    size, pos = d.get("meta", {}).get("size"), d.get("pos")
+    require(
+        d.get("route") == "r2"
+        and event in ("window-closed", "checkpoint-reconciled")
+        and type(history) is list
+        and history
+        and type(history[-1]) is list
+        and len(history[-1]) == 2
+        and history[-1][0] == event
+        and d.get("spec")
+        and "window" not in d
+        and "expired_window" not in d
+        and not d.get("record")
+        and not d.get("failure")
+        and not d.get("retry")
+        and d["n"] not in ledger.get("retained", {})
+        and (
+            ledger.get("active") is None
+            or (ledger["active"] == d["n"] and event == "window-closed")
+        )
+        and type(size) is int
+        and type(pos) is int
+        and 0 < pos <= size,
+        "lost-checkpoint",
+    )
+    return windows_digest(d.get("windows"), pos, controller=True)
 
 
 def last_checkpoint(d):

@@ -18,6 +18,7 @@ from ft_recovery import (
     SOURCE_HOLD,
     failure_class,
     check_retry,
+    closed_windows_proof,
     park_window,
     confirm_empty_abort,
     part_inventory,
@@ -120,34 +121,17 @@ class Budget:
                 "cleanup-release-pending",
             )
             require(record.get("expired_window") and not record.get("window"), "lost-checkpoint")
-        if "pos" in record and record["pos"] == record.get("meta", {}).get("size"):
-            # A lost final reply needs only a receiver recheck. Authorization,
-            # expiry and storage binding still apply, even at zero balance.
-            event = record.get("event")
-            history = record.get("history")
+        final = "pos" in record and record["pos"] == record.get("meta", {}).get("size")
+        pending = self.d.get("active") and record.get("event") == "window-closed"
+        if final or pending:
+            proof = closed_windows_proof(record, self.d)
             require(
-                record.get("route") == "r2"
-                and event in ("window-closed", "checkpoint-reconciled")
-                and type(history) is list
-                and history
-                and type(history[-1]) is list
-                and len(history[-1]) == 2
-                and history[-1][0] == event
-                and record.get("spec")
-                and not record.get("record")
-                and not record.get("window")
-                and "expired_window" not in record
-                and not record.get("failure")
-                and not record.get("retry")
-                and record["n"] not in self.d.get("retained", {})
-                and (not self.d.get("active") or event == "window-closed")
-                and type(record["meta"]["size"]) is int,
-                "lost-checkpoint",
+                self.scoped_size is None or self.scoped_size == record["meta"]["size"],
+                "manifest-length",
             )
-            require(
-                self.scoped_size is None or self.scoped_size == record["pos"], "manifest-length"
-            )
-            return windows_digest(record.get("windows"), record["pos"], controller=True)
+            if final:
+                # No more storage work. Authorization and expiry still apply.
+                return proof
         if self.d.get("active"):
             # A previous write may need read-only reconciliation or cleanup.
             # Charges and capability expiry are checked at each such operation.
@@ -328,10 +312,11 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
         if d.get("event") == "window-closed" and budget.d.get("active") == n:
             # The close receipt is durable before the separate ledger release.
             # The final window skips the loop, so repair this gap here.
-            require(not previous and n not in retained and d.get("windows"), "lost-checkpoint")
-            last_checkpoint(d)
+            # check_start validated every closed window against this ledger.
             budget.d["active"] = None
             budget.spend()
+            if not final_proof:
+                budget.check_start(d)
         if d.get("event") in ("object-bound", "window-verified"):
             require(
                 budget.d.get("active") == n

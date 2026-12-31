@@ -15,7 +15,7 @@ sys.path[:0] = [
 ]
 from ft_public_worker import save, identity, require, InputProblem
 from ft_account import authorized
-from ft_recovery import checked_parts, creation_interval, check_parked_parts, last_checkpoint
+from ft_recovery import checked_parts, creation_interval, check_parked_parts, closed_windows_proof
 from ft_dynamic import B, check_window_object, require_period
 
 DAY = 86400
@@ -251,6 +251,8 @@ def clean(base, n, keys, now, get, *, inventory_complete=False, reserved=None):
                 and d["pos"] >= 0,
                 "binding",
             )
+        if release and d.get("event") == "window-closed":
+            closed_windows_proof(d, grant)
         if w:
             current = PREFIX + n + "-" + str(d["pos"]) + ".bin"
             keys.add(current)
@@ -292,7 +294,7 @@ def clean(base, n, keys, now, get, *, inventory_complete=False, reserved=None):
             if now - max(path.stat().st_mtime, at) < retention:
                 return
             if event == "window-closed":
-                offset = last_checkpoint(d)["start"]
+                offset = d["windows"][-1][0]
             else:
                 require(
                     event in ("source-backoff", "source-blocked")

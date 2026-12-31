@@ -295,6 +295,17 @@ class Timer(unittest.TestCase):
             self.case.sweep()
         self.assertEqual(self.case.ledger()["active"], self.case.job)
 
+    def test_timer_cannot_release_when_only_last_window_is_valid(self):
+        self.crash_before_release()
+        row = self.case.state()
+        end = row["pos"]
+        row["windows"] = [[1, end - 3, "b" * 64, 1], [end - 2, 2, "c" * 64, 1]]
+        gc.save(self.case.path, row)
+        self.case.age()
+        with self.assertRaisesRegex(InputProblem, "review-required"):
+            self.case.sweep()
+        self.assertEqual(self.case.ledger()["active"], self.case.job)
+
     def test_empty_abort_crash_releases_after_retention_without_second_abort(self):
         self.crash_before_release(abort=True)
         self.case.age()
