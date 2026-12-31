@@ -72,7 +72,12 @@ def source_retry(d, log, reason, *, exhausted=None):
 def part_inventory(s, budget, up, length, step):
     budget.spend(a=1)
     page = s.list_parts(**up)
-    require(page.get("IsTruncated") is False and page.get("Key") == up["Key"], "inventory-unknown")
+    require(
+        page.get("IsTruncated") is False
+        and page.get("Key") == up["Key"]
+        and page.get("UploadId", up["UploadId"]) == up["UploadId"],
+        "inventory-unknown",
+    )
     parts = {}
     for row in page.get("Parts", []):
         idx = row["PartNumber"]
@@ -117,15 +122,36 @@ def release_after_failure(d, log, budget, s, up, head, length, step):
         )
     else:
         budget.check(1, 1)
-        s.abort_multipart_upload(**up)
-        budget.spend(a=1)
-        remains = s.list_multipart_uploads(Bucket=up["Bucket"], Prefix=up["Key"])
-        require(
-            not remains.get("IsTruncated") and not remains.get("Uploads") and head() is None,
-            "cleanup-unknown",
-        )
-        d.pop("window")
+        # Journal the intent before a potentially lost abort response. Never
+        # replay this abort or assume an absent handle based on an exception.
+        w["aborting"] = True
         log("source-backoff")
+        s.abort_multipart_upload(**up)
+        confirm_empty_abort(d, log, budget, s, up, head)
+        return
+    budget.d["active"] = None
+    budget.spend()
+
+
+def confirm_empty_abort(d, log, budget, s, up, head):
+    window = d["window"]
+    require(
+        window.get("aborting") is True
+        and window["upload"] == up["UploadId"]
+        and not window.get("seen")
+        and not window.get("inflight")
+        and "parts" not in window
+        and budget.d.get("active") == d["n"],
+        "abort-binding",
+    )
+    budget.spend(a=1)
+    remains = s.list_multipart_uploads(Bucket=up["Bucket"], Prefix=up["Key"])
+    require(
+        remains.get("IsTruncated") is False and not remains.get("Uploads") and head() is None,
+        "cleanup-unknown",
+    )
+    d.pop("window")
+    log("source-backoff")
     budget.d["active"] = None
     budget.spend()
 

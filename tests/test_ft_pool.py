@@ -50,6 +50,41 @@ class Pool(unittest.TestCase):
             reserve.reserve_groups(self.groups, 600000000, 1, 2, 7200)
         self.assertFalse((self.b / "allowance.json").exists())
 
+    def test_single_link_preflight_fails_closed_before_clients_or_probes(self):
+        from unittest.mock import Mock
+        from ft_public_worker import InputProblem
+        import json
+
+        reserve.reserve([self.urls[0]], 600000000, 500, 500, 7200)
+        ledger = self.b / "allowance.json"
+        initial = json.loads(ledger.read_bytes())
+        rpc, client = Mock(), Mock()
+        for fields, reason in [
+            (dict(a=0), "operations-exhausted"),
+            (dict(b=0), "operations-exhausted"),
+            (dict(peak=1), "insufficient-window"),
+            (dict(end=initial["start"] + 60), "reservation-ending"),
+        ]:
+            with self.subTest(fields=fields):
+                cli.save(ledger, dict(initial, **fields))
+                before = ledger.read_bytes()
+                status = cli.transfer(self.urls[0], None, "budget")
+                self.assertFalse(status["allowed"])
+                self.assertEqual(status["reason"], reason)
+                with self.assertRaisesRegex(InputProblem, reason):
+                    dyn.run(dict(n=self.ids[0], url=self.urls[0]), Mock(), rpc, client, Exception)
+                self.assertEqual(ledger.read_bytes(), before)
+        client.assert_not_called()
+        rpc.assert_not_called()
+
+    def test_held_slot_does_not_mask_zero_operations(self):
+        reserve.reserve_groups(self.groups, 600000000, 500, 500, 7200)
+        active = dyn.Budget(self.ids[0])
+        active.d["active"] = self.ids[0]
+        active.spend(b=500)
+        self.assertEqual(dyn.reservation_status(self.ids[0])["reason"], "operations-exhausted")
+        self.assertEqual(dyn.reservation_status(self.ids[1])["reason"], "reservation-busy")
+
     def test_legacy_partial(self):
         n = self.ids[0]
         cli.save(
@@ -77,7 +112,7 @@ class Pool(unittest.TestCase):
         cloud.head_object.side_effect = Missing()
         cloud.create_multipart_upload.return_value = {"UploadId": "owned"}
         cloud.list_parts.side_effect = lambda **kw: dict(Key=kw["Key"], Parts=[], IsTruncated=False)
-        cloud.list_multipart_uploads.return_value = {}
+        cloud.list_multipart_uploads.return_value = {"IsTruncated": False}
 
         def rpc(host, q):
             if q["op"] == "probe":

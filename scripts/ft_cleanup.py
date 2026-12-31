@@ -55,7 +55,7 @@ def listing(s, b, prefix):
         ("list_multipart_uploads", "Uploads"),
     ]:
         page = getattr(s, op)(Bucket=b, Prefix=prefix)
-        require(not page.get("IsTruncated"), "inventory-truncated")
+        require(page.get("IsTruncated") is False, "inventory-truncated")
         for item in page.get(field, []):
             key = item["Key"]
             if PATTERN.fullmatch(key) and key.startswith(prefix):
@@ -83,7 +83,11 @@ def reconcile(s, b, key, window, now, ttl):
         if uid != item["UploadId"]:
             # R2 can re-encode an upload ID. Verify the original handle on the exact key.
             reply = s.list_parts(**scope, UploadId=uid)
-            if reply.get("Key") != key or reply.get("IsTruncated"):
+            if (
+                reply.get("Key") != key
+                or reply.get("IsTruncated") is not False
+                or reply.get("UploadId", uid) != uid
+            ):
                 return "unbound"
         s.abort_multipart_upload(**scope, UploadId=uid)
         action = "aborted"
@@ -96,7 +100,7 @@ def reconcile(s, b, key, window, now, ttl):
             re.fullmatch("[0-9a-f]{32}", nonce)
             and (not window or nonce == window["nonce"])
             and h["ETag"] == item["ETag"]
-            and h["ContentLength"] == item["Size"],
+            and h["ContentLength"] == item["Size"] == window.get("length", item["Size"]),
             "binding",
         )
         s.delete_object(**scope, IfMatch=h["ETag"])
