@@ -1,0 +1,165 @@
+"""Persist source failures separately from uncertain storage writes."""
+
+import math
+import re
+import time
+
+from ft_public_worker import InputProblem, require
+
+
+# The worker must positively identify a source failure. A broken SSH session
+# or an ambiguous PUT never qualifies, even when it looks like a timeout.
+TRANSIENT = frozenset(
+    {
+        "short-source",
+        "source-connection",
+        "ConnectionRefusedError",
+        "network-unavailable",
+        "TimeoutError",
+        "ConnectionResetError",
+        "IncompleteRead",
+    }
+)
+SEND_TRANSIENT = frozenset({"short-source", "source-connection", "ConnectionRefusedError"})
+DELAYS = (2, 4)
+COOLDOWN = 300
+
+
+def failure_class(reason):
+    if reason == "short-source" or reason == "IncompleteRead":
+        return "source-truncated"
+    if reason in TRANSIENT:
+        return "source-connection"
+    if reason in ("source_access_denied", "source-access-denied"):
+        return "source-denied"
+    if reason in (
+        "source_changed",
+        "source-changed",
+        "part-changed",
+        "hash-mismatch",
+        "manifest-length",
+        "wrong-range",
+    ):
+        return "integrity"
+    return "reconciliation-required"
+
+
+def check_retry(d):
+    retry = d.get("retry")
+    if retry:
+        require(time.time() >= retry["at"], "retry-pending")
+
+
+def source_retry(d, log, reason, *, exhausted=None):
+    previous = d.get("retry", {})
+    attempt = previous.get("attempt", 0) + 1
+    if attempt > len(DELAYS) + 1:
+        # A new scheduling cycle starts only after the persisted cooldown.
+        attempt = 1
+    final = attempt > len(DELAYS)
+    delay = COOLDOWN if final else DELAYS[attempt - 1]
+    d["retry"] = dict(
+        reason=reason, category=failure_class(reason), attempt=attempt, at=time.time() + delay
+    )
+    log("source-backoff")
+    if final:
+        if exhausted:
+            exhausted()
+        raise InputProblem(reason)
+    time.sleep(delay)
+
+
+def part_inventory(s, budget, up, length, step):
+    budget.spend(a=1)
+    page = s.list_parts(**up)
+    require(page.get("IsTruncated") is False and page.get("Key") == up["Key"], "inventory-unknown")
+    parts = {}
+    for row in page.get("Parts", []):
+        idx = row["PartNumber"]
+        require(
+            type(idx) is int
+            and 1 <= idx <= math.ceil(length / step)
+            and idx not in parts
+            and row["Size"] == min(step, length - (idx - 1) * step)
+            and re.fullmatch(r'"[0-9a-f]{32}"', row["ETag"]),
+            "part-inventory",
+        )
+        parts[idx] = row["ETag"]
+    return parts
+
+
+def validate_resume(d, ask, seen):
+    pos, meta, window = d["pos"], d["meta"], d["window"]
+    recorded = window.get("seen", {})
+    require(all(seen.get(int(i)) == tag for i, tag in recorded.items()), "part-changed")
+    require(all(i in seen for i in window.get("inflight", [])), "part-outcome-unknown")
+    require(meta.get("tag") or meta.get("expected"), "source-validator-required")
+    fresh = ask("probe", expected=d.get("expected"))
+    require(all(fresh.get(k) == meta.get(k) for k in ("size", "tag", "expected")), "source-changed")
+    room = ask("space", meta=meta, pos=pos)
+    require(room["offset"] == pos and room["space"] >= meta["size"] - pos, "105-space-or-offset")
+
+
+def release_after_failure(d, log, budget, s, up, head, length, step):
+    """The source worker has returned a definite failure, with no PUT pending."""
+    seen = part_inventory(s, budget, up, length, step)
+    w = d["window"]
+    require(all(seen.get(int(i)) == tag for i, tag in w.get("seen", {}).items()), "part-changed")
+    if seen:
+        # Keep the original MPU. Charge the entire window, not only visible
+        # parts, until its owner reclaims it or cleanup confirms absence.
+        w["seen"] = {str(i): tag for i, tag in seen.items()}
+        log("source-backoff")
+        budget.d.setdefault("gross_peak", budget.d["peak"])
+        budget.d["peak"] -= length
+        budget.d.setdefault("retained", {})[d["n"]] = dict(
+            offset=d["pos"], nonce=w["nonce"], bytes=length
+        )
+    else:
+        budget.check(1, 1)
+        s.abort_multipart_upload(**up)
+        budget.spend(a=1)
+        remains = s.list_multipart_uploads(Bucket=up["Bucket"], Prefix=up["Key"])
+        require(
+            not remains.get("IsTruncated") and not remains.get("Uploads") and head() is None,
+            "cleanup-unknown",
+        )
+        d.pop("window")
+        log("source-backoff")
+    budget.d["active"] = None
+    budget.spend()
+
+
+def prefix_proof(d, seen):
+    """Bind a one-shot recovery decision to a previously audited inventory."""
+    import hashlib
+    import json
+
+    window = d["window"]
+    row = [
+        d["n"],
+        d["pos"],
+        window["nonce"],
+        window["upload"],
+        d["meta"]["tag"],
+        d["meta"]["size"],
+        d["spec"]["step"],
+        sorted(seen.items()),
+    ]
+    return hashlib.sha256(json.dumps(row, separators=(",", ":")).encode()).hexdigest()
+
+
+def prefix_length(d, seen, proof, length, step):
+    """Only a contiguous, fully audited prefix can become a shorter window."""
+    require(
+        d["route"] == "r2"
+        and d["event"] in ("parts-requested", "source-backoff")
+        and re.fullmatch(r'"[!#-~]{1,250}"', d["meta"].get("tag") or "")
+        and not d["window"].get("inflight")
+        and seen
+        and set(seen) == set(range(1, len(seen) + 1))
+        and len(seen) * step < length
+        and prefix_proof(d, seen) == proof,
+        "prefix-binding",
+    )
+    return len(seen) * step

@@ -1,0 +1,237 @@
+"""Recover abandoned fast-transfer windows without touching deliveries or other prefixes."""
+
+import os
+import sys
+import json
+import time
+import fcntl
+import re
+from pathlib import Path
+
+sys.path[:0] = [
+    str(Path(__file__).resolve().parent),
+    str(Path(__file__).resolve().parents[1]),
+]
+from ft_public_worker import save, identity, require
+from ft_dynamic import B, require_period
+
+DAY = 86400
+PREFIX = "ft206-validation/dynamic-"
+PATTERN = re.compile(re.escape(PREFIX) + r"([a-f0-9]{32})-(0|[1-9][0-9]*)\.bin")
+
+
+class MeteredStore:
+    """Debit the shared ledger before each inventory request under window.lock."""
+
+    def __init__(self, store, ledger):
+        self.store, self.ledger = store, ledger
+
+    def __getattr__(self, name):
+        def call(**kw):
+            require(
+                not self.ledger.is_symlink() and not self.ledger.stat().st_mode & 0o077,
+                "unsafe-ledger",
+            )
+            grant = json.loads(self.ledger.read_bytes())
+            require_period(grant)
+            if name in ("list_parts", "list_objects_v2", "list_multipart_uploads", "head_object"):
+                kind = "b" if name == "head_object" else "a"
+                require(grant[kind] > 0, "operations-exhausted")
+                grant[kind] -= 1
+                save(self.ledger, grant)
+            elif name in ("delete_object", "abort_multipart_upload"):
+                require(grant["a"] >= 2, "operations-exhausted")
+            else:
+                raise ValueError("unexpected-operation")
+            return getattr(self.store, name)(**kw)
+
+        return call
+
+
+def listing(s, b, prefix):
+    out = {}
+    for op, field in [
+        ("list_objects_v2", "Contents"),
+        ("list_multipart_uploads", "Uploads"),
+    ]:
+        page = getattr(s, op)(Bucket=b, Prefix=prefix)
+        require(not page.get("IsTruncated"), "inventory-truncated")
+        for item in page.get(field, []):
+            key = item["Key"]
+            if PATTERN.fullmatch(key) and key.startswith(prefix):
+                out.setdefault(key, []).append(item)
+    return out
+
+
+def reconcile(s, b, key, window, now, ttl):
+    scope = dict(Bucket=b, Key=key)
+    rows = listing(s, b, key).get(key, [])
+    require(len(rows) <= 1, "multiple-generations")
+    if not rows:
+        return "absent"
+    # A prefix or an old timestamp alone cannot prove ownership. Leave
+    # unbound generations for review and the separately configured lifecycle.
+    if not window or not window.get("nonce"):
+        return "unbound"
+    item = rows[0]
+    if "UploadId" in item:
+        if now - item["Initiated"].timestamp() < ttl:
+            return "young"
+        if not window.get("upload"):
+            return "unbound"
+        uid = window["upload"]
+        if uid != item["UploadId"]:
+            # R2 can re-encode an upload ID. Verify the original handle on the exact key.
+            reply = s.list_parts(**scope, UploadId=uid)
+            if reply.get("Key") != key or reply.get("IsTruncated"):
+                return "unbound"
+        s.abort_multipart_upload(**scope, UploadId=uid)
+        action = "aborted"
+    else:
+        if now - item["LastModified"].timestamp() < ttl:
+            return "young"
+        h = s.head_object(**scope)
+        nonce = h.get("Metadata", {}).get("session", "")
+        require(
+            re.fullmatch("[0-9a-f]{32}", nonce)
+            and (not window or nonce == window["nonce"])
+            and h["ETag"] == item["ETag"]
+            and h["ContentLength"] == item["Size"],
+            "binding",
+        )
+        s.delete_object(**scope, IfMatch=h["ETag"])
+        action = "deleted"
+    require(not listing(s, b, key).get(key), "cleanup-unknown")
+    return action
+
+
+def clean(base, n, keys, now, get):
+    path = base / (n + ".json")
+    with (base / (n + ".lock")).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        require(not path.is_symlink(), "unsafe")
+        d = json.loads(path.read_bytes()) if path.exists() else {}
+        w = d.get("window")
+        current = None
+        if w:
+            require(
+                d["route"] == "r2"
+                and d["n"] == n == identity(d["url"])
+                and type(d["pos"]) is int
+                and d["pos"] >= 0,
+                "binding",
+            )
+            current = PREFIX + n + "-" + str(d["pos"]) + ".bin"
+            keys.add(current)
+            if now - max(path.stat().st_mtime, d["history"][-1][1]) < DAY:
+                return
+        ledger = base / "allowance.json"
+        grant = json.loads(ledger.read_bytes()) if ledger.exists() else {}
+        release = grant.get("active") == n
+        retained = grant.get("retained", {}).get(n)
+        if retained:
+            bound = w or d.get("expired_window")
+            require(
+                bound and retained["nonce"] == bound["nonce"] and retained["offset"] == d["pos"],
+                "retained-binding",
+            )
+        if release and not w and now - ledger.stat().st_mtime < DAY:
+            return
+        for key in sorted(keys):
+            match = PATTERN.fullmatch(key)
+            require(match and match[1] == n, "scope")
+            active = key == current
+            ttl = DAY if active and w.get("upload") else 3 * DAY
+            result = reconcile(*get(), key, w if active else None, now, ttl)
+            if result in ("young", "unbound"):
+                if result == "unbound":
+                    print("review-required", "unbound", flush=True)
+                return
+            print(
+                json.dumps(dict(job=n, at=now, action=result, offset=int(match[2]))),
+                flush=True,
+            )
+            if active:
+                d["expired_window"] = d.pop("window")
+                d["event"] = "relay-expired"
+                d["history"].append([d["event"], now])
+                save(path, d)
+        if release or retained:
+            require(
+                d and d.get("n") == n and d.get("route") == "r2" and not d.get("window"),
+                "unresolved",
+            )
+            # Inventory operations can debit the same file. Never restore
+            # balances from the snapshot taken before remote reconciliation.
+            grant = json.loads(ledger.read_bytes())
+            if release:
+                require(grant.get("active") == n, "active-changed")
+                grant["active"] = None
+            if retained:
+                require(
+                    grant["peak"] + sum(row["bytes"] for row in grant["retained"].values())
+                    == grant["gross_peak"],
+                    "invalid-retained",
+                )
+                require(grant["retained"].pop(n) == retained, "retained-changed")
+                grant["peak"] += retained["bytes"]
+            save(ledger, grant)
+
+
+def sweep(base, connect, now, daily=False):
+    cache = []
+
+    def get():
+        if not cache:
+            client, bucket = connect()
+            cache.append((MeteredStore(client, base / "allowance.json"), bucket))
+        return cache[0]
+
+    with (base / "window.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        jobs = {}
+        for p in base.glob("????????????????????????????????.json"):
+            if (
+                re.fullmatch("[0-9a-f]{32}", p.stem)
+                and not p.is_symlink()
+                and now - p.stat().st_mtime >= DAY
+            ):
+                record = json.loads(p.read_bytes())
+                if record.get("window") or record.get("expired_window"):
+                    jobs[p.stem] = set()
+        ledger = base / "allowance.json"
+        if ledger.exists() and now - ledger.stat().st_mtime >= DAY:
+            n = json.loads(ledger.read_bytes()).get("active")
+            if n and re.fullmatch("[0-9a-f]{32}", n):
+                jobs.setdefault(n, set())
+        stamp = base / "inventory.timestamp"
+        due = daily or not stamp.exists() or now - stamp.stat().st_mtime >= DAY
+        if due:
+            for key in listing(*get(), PREFIX):
+                jobs.setdefault(PATTERN.fullmatch(key)[1], set()).add(key)
+        errors = 0
+        for n, keys in jobs.items():
+            try:
+                clean(base, n, keys, now, get)
+            except BlockingIOError:
+                continue
+            except Exception as exc:
+                print("reconcile", n, type(exc).__name__, flush=True)
+                errors += 1
+        require(not errors, "review-required")
+        if due:
+            stamp.touch()
+        print("checked", len(jobs), "inventory", due)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    from ft206_relay import client
+
+    try:
+        sweep(B, client, time.time())
+    except BlockingIOError:
+        print("transfer-active")
+    except Exception as e:
+        print("cleanup-failed", type(e).__name__)
+        sys.exit(1)

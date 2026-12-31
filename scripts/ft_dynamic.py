@@ -1,0 +1,414 @@
+"""One private standard-storage reservation. One in-flight object; lock and journal before writes."""
+
+import fcntl
+import json
+import math
+import os
+import re
+import time
+import secrets
+from pathlib import Path
+from ft_public_worker import require, save, InputProblem
+from ft_recovery import (
+    TRANSIENT,
+    SEND_TRANSIENT,
+    check_retry,
+    part_inventory,
+    prefix_length,
+    release_after_failure,
+    source_retry,
+    validate_resume,
+)
+
+Mi = 1024**2
+B = Path.home() / ".local/state/fast-transfer-url"
+
+
+def require_period(row):
+    require(
+        row["tier"] == "STANDARD"
+        and all(type(row[k]) is int and row[k] >= 0 for k in ("peak", "a", "b")),
+        "invalid-allocation",
+    )
+    require(time.gmtime(row["start"])[:2] == time.gmtime(row["end"] - 1)[:2], "renew-month")
+    require(row["start"] <= time.time() < row["end"], "budget-expired")
+
+
+def plan(size, space, peak):
+    cap = min(space, peak // 2 - 2 * Mi, 256 * Mi)
+    require(cap >= 5 * Mi, "insufficient-window")
+    step = min(64 * Mi, cap // min(4, max(1, cap // (5 * Mi))))
+    width = step * min(4, cap // step)
+    count = (size + width - 1) // width if size else 1
+    return dict(width=width, step=step, a=count * 9 + 4, b=count * 7 + 4)
+
+
+class Budget:
+    def __init__(self, n, owner=False):
+        self.path = B / "allowance.json"
+        require(
+            self.path.is_file()
+            and not self.path.is_symlink()
+            and not self.path.stat().st_mode & 0o077,
+            "no-free-allocation",
+        )
+        self.d = json.loads(self.path.read_bytes())
+        require(
+            self.d["tier"] == "STANDARD"
+            and n in self.d["jobs"]
+            and (not owner or n in self.d.get("biome_owner", [])),
+            "not-reserved",
+        )
+        require_period(self.d)
+        require(self.d.get("active") in (None, n), "reservation-busy")
+        retained = self.d.get("retained", {})
+        require(
+            isinstance(retained, dict)
+            and all(
+                job in self.d["jobs"] and type(row["bytes"]) is int and row["bytes"] > 0
+                for job, row in retained.items()
+            ),
+            "invalid-retained",
+        )
+        # Keep peak net of parked windows so legacy readers stay conservative.
+        held = sum(row["bytes"] for row in retained.values())
+        require(
+            self.d["peak"] + held == self.d.get("gross_peak", self.d["peak"]), "invalid-retained"
+        )
+        self.available = self.d["peak"] + retained.get(n, {}).get("bytes", 0)
+        scope = self.d.get("scope")
+        if scope:
+            size = scope["sizes"][n]
+            spec = plan(size, self.available, self.available)
+            if not self.d.get("active"):
+                self.check(spec["a"], spec["b"])
+                require(self.d["end"] - time.time() > 1800, "reservation-ending")
+
+    def check(self, a, b):
+        require(self.d["start"] <= time.time() < self.d["end"], "budget-expired")
+        require(self.d["a"] >= a and self.d["b"] >= b, "operations-exhausted")
+
+    def spend(self, a=0, b=0):
+        require(type(a) is int and type(b) is int and min(a, b) >= 0, "invalid-charge")
+        self.check(a, b)
+        self.d["a"] -= a
+        self.d["b"] -= b
+        save(self.path, self.d)
+
+
+def run(d, log, rpc, client, ClientError, cut=False, owner=False):
+    n = d["n"]
+    url = d["url"]
+    with (B / "window.lock").open("a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        budget = Budget(n, owner)
+        check_retry(d)
+        proof = os.environ.get("FT_RESUME_PREFIX_PROOF")
+        previous = d.get("window", {})
+        if d.get("event") == "parts-requested" and "inflight" not in previous:
+            require(proof, "part-outcome-unknown")
+        if proof:
+            require(
+                budget.d.get("active") == n or n in budget.d.get("retained", {}), "prefix-binding"
+            )
+            require(
+                d.get("window", {}).get("upload") and "parts" not in d["window"], "prefix-binding"
+            )
+        s, bucket = client()
+
+        def ask(op, **kw):
+            reply = rpc(
+                "window" if op in ("probe", "send") else "sink",
+                dict(op=op, url=url, **kw),
+            )
+            if "error" in reply:
+                raise InputProblem(reply["error"])
+            return reply
+
+        if "meta" not in d:
+            while True:
+                try:
+                    meta = ask("probe", expected=d.get("expected"))
+                    break
+                except InputProblem as exc:
+                    if exc.code not in TRANSIENT:
+                        raise
+                    source_retry(d, log, exc.code)
+            d.pop("retry", None)
+            if budget.d.get("scope"):
+                require(meta["size"] == budget.d["scope"]["sizes"][n], "manifest-length")
+            room = ask("space", meta=meta, pos=0)
+            require(
+                room["offset"] == 0 and (not meta["size"] or meta["size"] <= room["space"]),
+                "105-space-or-existing",
+            )
+            spec = plan(meta["size"], min(room["space"], meta["space"]), budget.available)
+            require(
+                meta["size"] and (meta["size"] <= spec["width"] or meta["tag"] or meta["expected"]),
+                "need-length-and-validator",
+            )
+            budget.check(spec["a"], spec["b"])
+            d.update(meta=meta, spec=spec, pos=0)
+            log("window-plan")
+        meta = d["meta"]
+        spec = d["spec"]
+        retained = budget.d.get("retained", {})
+        available = budget.d["peak"] + retained.get(n, {}).get("bytes", 0)
+        require(spec["width"] * 2 + 4 * Mi <= available, "peak-budget")
+        if n in retained:
+            row = retained.pop(n)
+            budget.d["peak"] += row["bytes"]
+            require(
+                row["offset"] == d["pos"] and row["nonce"] == d["window"]["nonce"],
+                "retained-binding",
+            )
+        if d.get("window"):
+            budget.d["active"] = n
+            budget.spend()
+        if "expired_window" in d:
+            old = d["expired_window"]
+            pos = d["pos"]
+            receipt = ask("space", meta=meta, pos=pos)
+            if receipt["offset"] != pos:
+                require(
+                    old.get("sha")
+                    and receipt.get("last") == old["sha"]
+                    and receipt["offset"] == pos + old["length"],
+                    "expired-offset",
+                )
+                d.setdefault("windows", []).append(
+                    [pos, old["length"], old["sha"], len(old["parts"])]
+                )
+                d["pos"] = receipt["offset"]
+            else:
+                require(not old.get("received"), "lost-checkpoint")
+            d.pop("expired_window")
+            log("checkpoint-reconciled")
+        while meta["size"] is None or d["pos"] < meta["size"]:
+            pos = d["pos"]
+            length = min(spec["width"], meta["size"] - pos) if meta["size"] else spec["width"]
+            k = dict(
+                Bucket=bucket,
+                Key="ft206-validation/dynamic-" + n + "-" + str(pos) + ".bin",
+            )
+
+            def head():
+                budget.spend(b=1)
+                try:
+                    return s.head_object(**k)
+                except ClientError as e:
+                    if str(e.response["Error"]["Code"]) in ("404", "NoSuchKey"):
+                        return None
+                    raise
+
+            w = d.setdefault("window", {})
+            obj = head()
+            if not w:
+                require(not obj, "collision")
+                room = ask("space", meta=meta, pos=pos)
+                require(
+                    room["offset"] == pos and room["space"] >= meta["size"] - pos,
+                    "105-space-or-offset",
+                )
+                budget.check(9, 6)
+                require(budget.d["end"] - time.time() > 1800, "reservation-ending")
+                budget.d["active"] = n
+                budget.spend()
+                w["nonce"] = secrets.token_hex(16)
+                log("create-intent")
+                budget.spend(a=1)
+                w["upload"] = s.create_multipart_upload(
+                    **k,
+                    StorageClass="STANDARD",
+                    ContentType="application/octet-stream",
+                    Metadata={"session": w["nonce"]},
+                )["UploadId"]
+                log("upload-open")
+            # A lost create response cannot be attributed by key alone.
+            require("upload" in w, "reconcile-create")
+            if not obj and not w.get("received"):
+                up = dict(k, UploadId=w["upload"])
+                if "parts" not in w:
+                    seen = part_inventory(s, budget, up, length, spec["step"])
+
+                    original_length = length
+                    selected = w.get("prefix_proof") or proof
+                    if selected:
+                        require(not proof or proof == selected, "prefix-binding")
+                        length = prefix_length(d, seen, selected, length, spec["step"])
+                        w["prefix_proof"] = selected
+                        # Reuse this handle and window origin. Only future windows
+                        # switch geometry, after the receiver confirms the prefix.
+                        remaining = meta["size"] - pos - length
+                        count = math.ceil(remaining / (32 * Mi))
+                        budget.check(9 * (count + 1), 7 * (count + 1))
+
+                    def defer():
+                        release_after_failure(
+                            d, log, budget, s, up, head, original_length, spec["step"]
+                        )
+
+                    if seen or d.get("retry") or "inflight" in w:
+                        try:
+                            validate_resume(d, ask, seen)
+                        except InputProblem as exc:
+                            if exc.code not in TRANSIENT:
+                                raise
+                            source_retry(d, log, exc.code, exhausted=defer)
+                            continue
+                    w["seen"] = {str(i): tag for i, tag in seen.items()}
+                    require(budget.d["end"] - time.time() > 1800, "reservation-ending")
+                    parts = []
+                    for j in range(1, math.ceil(length / spec["step"]) + 1):
+                        if j in seen:
+                            parts.append(dict(done=seen[j]))
+                        else:
+                            parts.append(
+                                dict(
+                                    cap=s.generate_presigned_url(
+                                        "upload_part",
+                                        Params=dict(up, PartNumber=j),
+                                        ExpiresIn=1800,
+                                    )
+                                )
+                            )
+                    budget.spend(a=sum("cap" in p for p in parts))
+                    w["inflight"] = [i for i, part in enumerate(parts, 1) if "cap" in part]
+                    log("parts-requested")
+                    try:
+                        result = ask(
+                            "send",
+                            pos=pos,
+                            meta=meta,
+                            length=length,
+                            step=spec["step"],
+                            parts=parts,
+                        )
+                    except InputProblem as exc:
+                        if exc.code not in SEND_TRANSIENT:
+                            raise
+                        w.pop("inflight")
+                        source_retry(d, log, exc.code, exhausted=defer)
+                        continue
+                    d.pop("retry", None)
+                    w.pop("inflight")
+                    require(result["length"] == length or meta["size"] is None, "size")
+                    require(
+                        set(result) == {"sha", "length", "parts"}
+                        and re.fullmatch("[0-9a-f]{64}", result["sha"])
+                        and isinstance(result["parts"], list)
+                        and len(result["parts"]) == len(parts),
+                        "invalid-receipt",
+                    )
+                    for j, part in enumerate(result["parts"], 1):
+                        require(
+                            set(part) == {"PartNumber", "ETag"}
+                            and part["PartNumber"] == j
+                            and (j not in seen or seen[j] == part["ETag"]),
+                            "part-changed",
+                        )
+                    if selected:
+                        require(
+                            all("done" in p for p in parts)
+                            and part_inventory(s, budget, up, original_length, spec["step"])
+                            == seen,
+                            "prefix-changed",
+                        )
+                    w.update(result)
+                    log("parts-recorded")
+                # Never replay a merge when the previous response was lost.
+                # A matching HEAD on restart can prove that it succeeded.
+                require(not w.get("completing"), "completion-unknown")
+                w["completing"] = True
+                budget.spend(a=1)
+                log("complete-requested")
+                s.complete_multipart_upload(
+                    **up, MultipartUpload={"Parts": w["parts"]}, IfNoneMatch="*"
+                )
+                obj = head()
+            if obj:
+                require(
+                    obj["Metadata"].get("session") == w["nonce"]
+                    and obj["ContentLength"] == w["length"]
+                    and obj.get("StorageClass", "STANDARD") == "STANDARD",
+                    "binding",
+                )
+                if not w.get("received"):
+                    require(budget.d["end"] - time.time() > 1800, "reservation-ending")
+                    cap = s.generate_presigned_url("get_object", Params=k, ExpiresIn=1800)
+                    budget.spend(b=1)
+                    ans = ask(
+                        "sink",
+                        pos=pos,
+                        meta=meta,
+                        length=w["length"],
+                        sha=w["sha"],
+                        etag=obj["ETag"],
+                        cap=cap,
+                    )
+                    require(ans["offset"] == pos + w["length"], "offset")
+                    w["received"] = True
+                    log("window-verified")
+                budget.check(0, 1)
+                s.delete_object(**k, IfMatch=obj["ETag"])
+            require(w.get("received") and head() is None, "cleanup-unknown")
+            d["pos"] += w["length"]
+            if meta["size"] is None:
+                meta["size"] = d["pos"]
+            d.setdefault("windows", []).append([pos, w["length"], w["sha"], len(w["parts"])])
+            if w.get("prefix_proof"):
+                proof = None
+                spec.update(width=32 * Mi, step=32 * Mi)
+                d["prefix_reconciled"] = dict(pos=pos, length=w["length"], sha=w["sha"])
+            d.pop("window")
+            log("window-closed")
+            budget.d["active"] = None
+            budget.spend()
+            if cut and pos == 0 and d["pos"] < meta["size"]:
+                raise SystemExit(72)
+        # The last object is already confirmed absent. Lost final delivery
+        # responses must not keep a storage reservation occupied.
+        rec = ask("finish", pos=d["pos"], meta=meta)
+        require(
+            rec["url"] == url
+            and rec["size"] == d["pos"]
+            and (not d.get("expected") or d["expected"] == rec["sha256"]),
+            "receipt",
+        )
+        d["record"] = rec
+        log("received")
+
+
+def reservation_status(n, owner=False):
+    """Read-only advisory view. Admission is checked again under window.lock."""
+    result = {"allowed": False, "reason": "no-free-allocation"}
+    try:
+        path = B / "allowance.json"
+        if not path.is_file() or path.is_symlink() or path.stat().st_mode & 0o077:
+            return result
+        row = json.loads(path.read_bytes())
+        # Never disclose another project's inventory, job ID or source URL.
+        if n not in row["jobs"] or owner and n not in row.get("biome_owner", []):
+            return dict(allowed=False, reason="not-reserved")
+        result.update(
+            expires=row["end"],
+            a=row["a"],
+            b=row["b"],
+            retained_bytes=sum(x["bytes"] for x in row.get("retained", {}).values()),
+        )
+        Budget(n, owner)
+        record = B / (n + ".json")
+        if record.exists():
+            require(not record.is_symlink(), "binding")
+            d = json.loads(record.read_bytes())
+            require(d["n"] == n, "binding")
+            require(d.get("route") in (None, "r2"), "legacy-direct-paused")
+            if d.get("retry"):
+                result.update(next_retry=d["retry"]["at"], failure=d["retry"]["category"])
+                check_retry(d)
+        result.update(allowed=True, reason="ok")
+    except InputProblem as exc:
+        result["reason"] = exc.code
+    except (OSError, TypeError, ValueError, KeyError, OverflowError):
+        result = dict(allowed=False, reason="invalid-allocation")
+    return result

@@ -1,0 +1,387 @@
+"""Fault injection across the real controller, journal, locks and storage budget."""
+
+import fcntl
+import json
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from scripts import ft_url as cli
+import ft_dynamic as dyn
+import ft_reserve as reserve
+from ft_public_worker import identity, InputProblem, save
+
+
+class Missing(Exception):
+    response = {"Error": {"Code": "404"}}
+
+
+class Store:
+    def __init__(self):
+        self.objects = {}
+        self.uploads = {}
+        self.created = []
+        self.puts = []
+        self.aborts = []
+        self.truncated = False
+
+    def head_object(self, Key, **kw):
+        if Key not in self.objects:
+            raise Missing()
+        return self.objects[Key]
+
+    def create_multipart_upload(self, Key, Metadata, **kw):
+        self.created.append(Key)
+        self.uploads[Key] = (Metadata, {})
+        return dict(UploadId=Key)
+
+    def list_parts(self, Key, UploadId, **kw):
+        assert UploadId == Key
+        return dict(Key=Key, IsTruncated=self.truncated, Parts=list(self.uploads[Key][1].values()))
+
+    def generate_presigned_url(self, op, Params, **kw):
+        if op == "upload_part":
+            return (Params["Key"], Params["PartNumber"])
+        return Params["Key"]
+
+    def complete_multipart_upload(self, Key, MultipartUpload, **kw):
+        metadata, parts = self.uploads.pop(Key)
+        assert list(parts) == [p["PartNumber"] for p in MultipartUpload["Parts"]]
+        self.objects[Key] = dict(
+            Metadata=metadata, ETag="version", ContentLength=sum(p["Size"] for p in parts.values())
+        )
+
+    def delete_object(self, Key, IfMatch, **kw):
+        assert IfMatch == self.objects[Key]["ETag"]
+        del self.objects[Key]
+
+    def abort_multipart_upload(self, Key, **kw):
+        self.aborts.append(Key)
+        del self.uploads[Key]
+
+    def list_multipart_uploads(self, **kw):
+        return dict(Uploads=[])
+
+
+class Recovery(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for module, attr in [(dyn, "B"), (reserve, "B"), (cli, "A")]:
+            self.enterContext(patch.object(module, attr, self.root))
+        self.now = 1798682919
+        self.enterContext(patch.object(time, "time", side_effect=lambda: self.now))
+        self.enterContext(patch.object(time, "sleep", side_effect=self.advance))
+        self.a, self.b = "https://example.org/a", "https://example.org/b"
+        self.sizes = {self.a: 130 * dyn.Mi, self.b: 1024}
+        reserve.reserve_groups(
+            {"one": [(self.a, self.sizes[self.a])], "two": [(self.b, self.sizes[self.b])]},
+            600000000,
+            500,
+            500,
+            7200,
+        )
+        self.store = Store()
+        self.offsets = {self.a: 0, self.b: 0}
+        self.send_errors = []
+        self.probe_errors = []
+        self.changed = False
+        self.delivered = []
+        self.calls = []
+
+    def advance(self, seconds):
+        self.now += seconds
+
+    def rpc(self, role, q):
+        op, url = q["op"], q["url"]
+        self.calls.append((role, op))
+        self.assertEqual(role, "window" if op in ("probe", "send") else "sink")
+        if op == "probe":
+            if self.probe_errors:
+                reason = self.probe_errors.pop(0)
+                if reason:
+                    return {"error": reason}
+            tag = '"other"' if self.changed else '"fixed"'
+            return dict(tag=tag, size=self.sizes[url], space=10**9, expected=None)
+        if op == "space":
+            return dict(offset=self.offsets[url], space=10**9)
+        if op == "send":
+            parts = []
+            for i, p in enumerate(q["parts"], 1):
+                tag = '"%032x"' % i
+                if i == 2 and self.send_errors:
+                    return dict(error=self.send_errors.pop(0))
+                if "done" in p:
+                    if p["done"] != tag:
+                        return dict(error="part-changed")
+                else:
+                    key, number = p["cap"]
+                    self.assertEqual(i, number)
+                    size = min(q["step"], q["length"] - (i - 1) * q["step"])
+                    self.store.uploads[key][1][i] = dict(PartNumber=i, ETag=tag, Size=size)
+                    self.store.puts.append((url, i))
+                parts.append(dict(PartNumber=i, ETag=tag))
+            return dict(parts=parts, sha="b" * 64, length=q["length"])
+        if op == "sink":
+            self.assertEqual(q["pos"], self.offsets[url])
+            self.offsets[url] += q["length"]
+            return {"offset": self.offsets[url]}
+        self.assertEqual(op, "finish")
+        self.delivered.append(url)
+        return dict(url=url, size=self.offsets[url], sha256="a" * 64)
+
+    def run_job(self, url):
+        path = self.root / (identity(url) + ".json")
+        d = (
+            json.loads(path.read_bytes())
+            if path.exists()
+            else dict(n=identity(url), url=url, route="r2", event="new", history=[])
+        )
+
+        def log(event):
+            d["event"] = event
+            d["history"].append([event, self.now])
+            save(path, d)
+
+        dyn.run(d, log, self.rpc, lambda: (self.store, "fixture"), Missing)
+        return d
+
+    def grant(self):
+        return json.loads((self.root / "allowance.json").read_bytes())
+
+    def test_recovers_first_part_once(self):
+        self.probe_errors = ["ConnectionRefusedError"]
+        self.send_errors = ["short-source"]
+        self.run_job(self.a)
+        self.assertEqual(self.delivered, [self.a])
+        self.assertEqual(self.store.puts, [(self.a, i) for i in (1, 2, 3)])
+        self.assertEqual(len(self.store.created), 1)
+        self.assertIsNone(self.grant()["active"])
+
+    def test_repeated_short_read_releases_executor_keeps_storage_and_resumes(self):
+        self.send_errors = ["short-source"] * 3
+        with self.assertRaisesRegex(InputProblem, "short-source"):
+            self.run_job(self.a)
+        g = self.grant()
+        self.assertIsNone(g["active"])
+        self.assertEqual(g["gross_peak"], g["peak"] + self.sizes[self.a])
+        self.assertEqual(g["retained"][identity(self.a)]["bytes"], self.sizes[self.a])
+        self.assertEqual(self.offsets[self.a], 0)
+        self.assertFalse(self.store.aborts)
+        self.assertLess(g["a"], 500)
+        status = cli.transfer(self.a, None, "budget")
+        self.assertEqual(status["reason"], "retry-pending")
+        self.assertNotIn(self.a, str(status))
+        self.assertNotIn(identity(self.a), str(status))
+        with self.assertRaisesRegex(InputProblem, "retry-pending"):
+            self.run_job(self.a)
+        self.run_job(self.b)
+        self.assertEqual(self.delivered, [self.b])
+        self.assertLess(self.grant()["a"], g["a"])
+        self.advance(301)
+        self.run_job(self.a)
+        self.assertEqual(self.delivered, [self.b, self.a])
+        self.assertFalse(self.grant()["retained"])
+        self.assertEqual(self.store.puts.count((self.a, 1)), 1)
+        self.assertEqual(len(self.store.created), 2)
+
+    def test_probe_failure_during_resume_is_bounded(self):
+        self.send_errors = ["short-source"]
+        self.probe_errors = [None, "ConnectionRefusedError", "TimeoutError"]
+        with self.assertRaisesRegex(InputProblem, "TimeoutError"):
+            self.run_job(self.a)
+        self.assertIsNone(self.grant()["active"])
+        self.assertEqual(self.store.puts, [(self.a, 1)])
+        self.run_job(self.b)
+
+    def test_unclassified_timeout_during_send_does_not_retry(self):
+        self.send_errors = ["TimeoutError"]
+        with self.assertRaisesRegex(InputProblem, "TimeoutError"):
+            self.run_job(self.a)
+        with self.assertRaisesRegex(InputProblem, "part-outcome-unknown"):
+            self.run_job(self.a)
+        self.assertEqual(self.store.puts, [(self.a, 1)])
+        self.assertFalse(self.store.aborts)
+
+    def test_unknown_put_is_not_replayed(self):
+        self.send_errors = ["part-outcome-unknown"]
+        with self.assertRaisesRegex(InputProblem, "part-outcome-unknown"):
+            self.run_job(self.a)
+        with self.assertRaisesRegex(InputProblem, "part-outcome-unknown"):
+            self.run_job(self.a)
+        self.assertEqual(self.store.puts, [(self.a, 1)])
+        self.assertEqual(cli.transfer(self.b, None, "budget")["reason"], "reservation-busy")
+        self.assertFalse(self.store.aborts)
+
+    def test_parked_upload_rejects_version_change(self):
+        self.send_errors = ["short-source"] * 3
+        with self.assertRaises(InputProblem):
+            self.run_job(self.a)
+        self.advance(301)
+        self.changed = True
+        with self.assertRaisesRegex(InputProblem, "source-changed"):
+            self.run_job(self.a)
+        self.assertEqual(self.store.puts, [(self.a, 1)])
+        self.assertFalse(self.store.aborts)
+        self.assertFalse(self.delivered)
+
+    def test_partial_inventory_is_not_empty(self):
+        self.store.truncated = True
+        with self.assertRaisesRegex(InputProblem, "inventory-unknown"):
+            self.run_job(self.a)
+        self.assertFalse(self.store.aborts)
+        self.assertFalse(self.store.puts)
+
+    def test_month_rollover_carries_binding_and_cannot_recredit(self):
+        self.send_errors = ["short-source"] * 3
+        with self.assertRaises(InputProblem):
+            self.run_job(self.a)
+        old = self.grant()
+        self.now = 1798761601
+        self.assertEqual(cli.transfer(self.a, None, "budget")["reason"], "budget-expired")
+        kw = dict(previous_end=old["end"], byte_months=600000000, a=50, b=65, seconds=7200)
+        reserve.renew(**kw)
+        new = self.grant()
+        for k in ("jobs", "retained", "scope"):
+            self.assertEqual(old[k], new[k])
+        self.assertEqual(new["periods"][-1]["a"], old["a"])
+        with self.assertRaisesRegex(InputProblem, "stale-renewal"):
+            reserve.renew(**kw)
+        self.run_job(self.a)
+        self.assertEqual(self.store.puts.count((self.a, 1)), 1)
+
+    def test_concurrent_reentry(self):
+        with (self.root / "window.lock").open("a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            with self.assertRaises(BlockingIOError):
+                self.run_job(self.a)
+        self.assertFalse(self.calls)
+
+    def test_per_job_dispatch_and_legacy_queue(self):
+        import ft_queue
+
+        self.send_errors = ["short-source"] * 3
+        with self.assertRaises(InputProblem):
+            self.run_job(self.a)
+        a, b = identity(self.a), identity(self.b)
+        records = {a: json.loads((self.root / (a + ".json")).read_bytes())}
+        allowed, blocked = ft_queue.candidates([a, b], lambda n: records.get(n, {}))
+        self.assertEqual((allowed, blocked), ([b], {a: "retry-pending"}))
+        self.advance(301)
+        self.assertEqual(ft_queue.ready(a, records[a]), "ok")
+        self.assertEqual(ft_queue.ready(a, dict(event="parts-requested")), "review")
+        self.assertEqual(ft_queue.ready(b, dict(route="direct")), "direct-paused")
+        with patch.object(cli, "rpc") as rpc:
+            with self.assertRaises(PermissionError):
+                ft_queue.transfer(cli, "https://example.org/not-approved")
+        rpc.assert_not_called()
+
+    def test_expired_budget_no_external_calls(self):
+        self.advance(7201)
+        with self.assertRaisesRegex(InputProblem, "budget-expired"):
+            self.run_job(self.a)
+        self.assertEqual(self.calls, [])
+        self.assertFalse(self.store.created)
+
+    def test_missing_merge_reply_requires_proof(self):
+        with patch.object(
+            self.store, "complete_multipart_upload", side_effect=TimeoutError()
+        ) as merge:
+            with self.assertRaises(TimeoutError):
+                self.run_job(self.a)
+            with self.assertRaisesRegex(InputProblem, "completion-unknown"):
+                self.run_job(self.a)
+            self.assertEqual(merge.call_count, 1)
+        self.assertFalse(self.delivered)
+
+    def test_lost_delete_reply_resumes_from_confirmed_sink(self):
+        delete = self.store.delete_object
+
+        def lost(**kw):
+            delete(**kw)
+            raise TimeoutError()
+
+        with patch.object(self.store, "delete_object", side_effect=lost):
+            with self.assertRaises(TimeoutError):
+                self.run_job(self.a)
+        self.assertEqual(self.grant()["active"], identity(self.a))
+        self.run_job(self.a)
+        self.assertEqual(self.calls.count(("sink", "sink")), 1)
+        self.assertEqual(self.delivered, [self.a])
+
+    def test_digest_conflict_no_new_data(self):
+        self.send_errors = ["short-source"] * 3
+        with self.assertRaises(InputProblem):
+            self.run_job(self.a)
+        self.advance(301)
+        self.store.uploads[self.store.created[0]][1][1]["ETag"] = '"' + "e" * 32 + '"'
+        with self.assertRaisesRegex(InputProblem, "part-changed"):
+            self.run_job(self.a)
+        self.assertFalse(self.store.aborts)
+        self.assertEqual(self.store.puts, [(self.a, 1)])
+
+    def test_new_budget_with_lower_limit_cannot_hide_retained_bytes(self):
+        self.send_errors = ["short-source"] * 3
+        with self.assertRaises(InputProblem):
+            self.run_job(self.a)
+        old = self.grant()
+        self.now = 1798761601
+        with self.assertRaisesRegex(InputProblem, "pending-storage"):
+            reserve.renew(previous_end=old["end"], byte_months=20000000, a=10, b=10, seconds=7200)
+        self.assertEqual(self.grant(), old)
+
+    def partial_upload(self):
+        from ft_recovery import prefix_proof
+
+        self.send_errors = ["short-source"] * 3
+        with self.assertRaisesRegex(InputProblem, "short-source"):
+            self.run_job(self.a)
+        self.advance(301)
+        d = json.loads((self.root / (identity(self.a) + ".json")).read_bytes())
+        parts = self.store.uploads[self.store.created[0]][1]
+        return prefix_proof(d, {i: part["ETag"] for i, part in parts.items()})
+
+    def test_bound_prefix_reuses_upload_without_retransmitting_first_part(self):
+        proof = self.partial_upload()
+        with patch.dict("os.environ", FT_RESUME_PREFIX_PROOF=proof):
+            d = self.run_job(self.a)
+        self.assertEqual(d["windows"][0][:2], [0, 64 * dyn.Mi])
+        self.assertEqual(d["windows"][1][:2], [64 * dyn.Mi, 32 * dyn.Mi])
+        self.assertEqual([w[0] // dyn.Mi for w in d["windows"]], [0, 64, 96, 128])
+        self.assertEqual([w[1] // dyn.Mi for w in d["windows"]], [64, 32, 32, 2])
+        self.assertEqual(len(self.store.puts), 4)
+        self.assertEqual(len(set(self.store.created)), len(self.store.created))
+        self.assertFalse(self.store.aborts)
+        self.assertEqual(self.delivered, [self.a])
+
+    def test_prefix_cannot_drop_a_new_part(self):
+        proof = self.partial_upload()
+        parts = self.store.uploads[self.store.created[0]][1]
+        parts[2] = dict(PartNumber=2, ETag='"' + "a" * 32 + '"', Size=64 * dyn.Mi)
+        with patch.dict("os.environ", FT_RESUME_PREFIX_PROOF=proof):
+            with self.assertRaisesRegex(InputProblem, "prefix-binding"):
+                self.run_job(self.a)
+        self.assertEqual(len(parts), 2)
+        self.assertFalse(self.store.objects)
+        self.assertFalse(self.store.aborts)
+        self.assertFalse(self.delivered)
+
+    def test_prefix_lost_merge_reply_restarts_correctly(self):
+        proof = self.partial_upload()
+        complete = self.store.complete_multipart_upload
+
+        def merge(**kw):
+            complete(**kw)
+            raise TimeoutError()
+
+        with (
+            patch.dict("os.environ", FT_RESUME_PREFIX_PROOF=proof),
+            patch.object(self.store, "complete_multipart_upload", side_effect=merge),
+        ):
+            with self.assertRaises(TimeoutError):
+                self.run_job(self.a)
+        d = self.run_job(self.a)
+        self.assertEqual(d["windows"][0][:2], [0, 64 * dyn.Mi])
+        self.assertEqual(self.delivered, [self.a])
+        self.assertEqual(len(self.store.created), 4)
