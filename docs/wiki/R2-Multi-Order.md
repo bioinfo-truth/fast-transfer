@@ -531,3 +531,19 @@ GTDB R232 生产验收的 12 个官方分卷均已经百度网盘写入 NAS，�
 
 - [#12](https://github.com/bioinfo-truth/fast-transfer/issues/12) 的[本机复验](https://github.com/bioinfo-truth/fast-transfer/blob/461e09555bd0a9c2310fad01faa6045d05013a78/docs/relay-operations.md#探测成功后源站不可用)覆盖首片上传后源站 DNS 查询失败、探测后网络不可达，以及正式读取或续读返回 HTML。连续连接失败时记录下次重试时间。源站解析到非公网地址或返回不合格内容时暂停自动重试。
 - [集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 在核实存储端状态后放行另一订单。保留已确认的首片和容量，恢复时只补缺片。空上传须取消并确认消失。存储端 DNS 异常与写入结果未知仍需对账。仅用模拟存储和本机回环验证，需同步升级控制器与源节点。
+
+### M1 候选包 461e095 的独立核验
+
+[#13](https://github.com/bioinfo-truth/fast-transfer/issues/13) 的本机候选基线为 [`461e09555bd0a9c2310fad01faa6045d05013a78`](https://github.com/bioinfo-truth/fast-transfer/commit/461e09555bd0a9c2310fad01faa6045d05013a78)。按[验收索引](https://github.com/bioinfo-truth/fast-transfer/blob/461e09555bd0a9c2310fad01faa6045d05013a78/docs/validation/m1-acceptance.md#如何复验)从该提交重建。两份独立检出使用 Python 3.14.4、zlib 1.3.1、[固定 SDK 编码器](https://github.com/bioinfo-truth/fast-transfer/blob/461e09555bd0a9c2310fad01faa6045d05013a78/docs/validation/sdk-codec-2026-11-11.json)及其对应许可证，三个归档分别逐字节一致。中转、操作员和 Task 包各含 18、2、52 个载荷文件，另有各自的 `release.json`。逐项核对了清单版本、文件摘要和权限。Task 包适用于 Linux amd64。
+
+在包含这三个归档的目录运行以下命令。三个结果均须为 `OK`。校验值只适用于本次构建，不要拿其他提交、不同压缩环境的归档或包旁边新生成的校验文件替换基线。
+
+```sh
+sha256sum --check --strict - <<'SHA256'
+5b93db68c09c0e8f11d78d01ba807b5b697db174bda70f25f7472681b56483d5  fast-transfer-relay-461e095.tar.gz
+52381963c25714a304d75148223c1a7f098815bc1115f01959479c4faaa82bc8  fast-transfer-operator-461e095.tar.gz
+d6bdb9a749d2c7084da69025bd3bbe5f75ebede53836b8ca2f3036246ef80701  fast-transfer-task-461e095.tar.gz
+SHA256
+```
+
+此记录用于部署前核对候选版本。归档匹配无法证明当前服务已加载该版本。仍须按[切换和回滚说明](https://github.com/bioinfo-truth/fast-transfer/blob/461e09555bd0a9c2310fad01faa6045d05013a78/docs/relay-operations.md#切换和回滚)逐端核实私有适配器、环境、锁和在途状态。本次没有部署，也没有验证云端自然到期。
