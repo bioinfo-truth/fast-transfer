@@ -492,3 +492,9 @@ GTDB R232 生产验收的 12 个官方分卷均已经百度网盘写入 NAS，�
 - 在本机用旧中转包和模拟存储复现了四个失败用例。把暂停日志中的原上传编号换成列举别名后，旧版仍允许调度并尝试用别名取消。活动或暂停订单的日志丢失时，旧版预算查询也允许执行。
 - [M1 集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 的 [`68f1fa4`](https://github.com/bioinfo-truth/fast-transfer/blob/68f1fa47457e504732658808b80a4706b78221ce/docs/relay-operations.md#暂停后核对原上传) 把暂停摘要写入账本。预算查询、续传与过期清理共同核对原上传。证据冲突报 `retained-binding`，日志缺失报 `lost-checkpoint`。暂停单保留容量，其他项目仍可按剩余额度运行。活动单缺日志时保留执行名额，等待核对。
 - 本机通过 825 项禁网测试（含 10 项新增回归）、36 项回环测试、10 项发布演练和 7 项模拟存储 SDK 测试。八组窗口对比数据未变。旧记录若两端均无暂停摘要，仍受原有核对能力限制。未部署，未访问真实存储，[#10 的自然过期验证](https://github.com/bioinfo-truth/fast-transfer/issues/10) 仍待完成。
+
+### 百度任务清理和交付前复核回执
+
+- [M1 集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 针对 [#4](https://github.com/bioinfo-truth/fast-transfer/issues/4) 和 [#5](https://github.com/bioinfo-truth/fast-transfer/issues/5) 补齐了[回执核对与本机复测步骤](https://github.com/bioinfo-truth/fast-transfer/blob/625efbeddb5f11b6b1114fc30e46acc8f76c5fb3/docs/operator-runbook.md#清理和交付前复核上传回执)。保存回读结果、清理本地文件、导出和确认交付时，复核原账户、目录、预创建清单、必传分片及合并对象编号。重新打开已确认任务时复查领取依据，冲突转人工核对。
+- 新回读记录只在私有数据库内保留会话摘要。删除本地文件前重新计算每片 MD5，包括服务端跳过的分片。旧版缺少会话摘要且载荷已清理时，无法从整文件摘要还原各跳过分片的内容摘要。
+- 在开发服务器上，旧包 `68f1fa4` 的五个故障用例全部失败，新包 `625efbe` 全部通过。解包后复跑 163 项 Task 禁网测试。双片测试使用实际临时文件和单字节尾片，1024 片边界使用合成元数据。未访问真实网盘、未测试账户上限、未部署。
