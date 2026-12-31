@@ -468,3 +468,9 @@ GTDB R232 生产验收的 12 个官方分卷均已经百度网盘写入 NAS，�
 - [M1 集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 新增[本机 HTTPS 复现和恢复步骤](https://github.com/bioinfo-truth/fast-transfer/blob/6eb620ddba3aa194da5b235840c4c916907016b7/docs/relay-operations.md#源站限流与续读拒绝)。旧版在首片已确认、第二片断流、续读收到 503 时，A 留在 `parts-requested`，B 返回 `reservation-busy`。针对 [#12](https://github.com/bioinfo-truth/fast-transfer/issues/12) 和 [#11](https://github.com/bioinfo-truth/fast-transfer/issues/11)，源站 429 或明确的正等待时间会触发暂停。没有等待提示的临时 5xx 按限定次数退避。核清分片并保留整窗占用后，B 可先完成，A 到期后复用原上传。
 - 本版自动处理最长 24 小时的 `Retry-After`，超过上限或格式异常时转人工。等待时间不会延长 [#10 的清理期限](https://github.com/bioinfo-truth/fast-transfer/issues/10)。续读返回 200 或 416 时停止拼接。若存储写入结果未知，状态和预算查询均优先提示核查，禁止根据上一次源站退避时间重发。
 - 提交 `6eb620d` 在开发服务器通过 791 项禁网测试、36 项回环测试、10 项发布演练及 3 项存储 SDK 模拟测试。另从中转包及操作员包复跑其中 261 项禁网和 12 项 HTTPS 测试，从 Task 包复跑其中 121 项。三种包两次独立构建的摘要逐一一致。源站为本机 HTTPS 服务，存储与等待时间使用模拟环境，未访问实际 ENA 或 R2，未部署。
+
+### 完整对象修改时间与生命周期探针
+
+- [M1 集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 在本机复现了 [#10](https://github.com/bioinfo-truth/fast-transfer/issues/10) 的另一处清理风险。同内容重写后，旧列表与新 HEAD 可具有相同 ETag。当前[回收检查](https://github.com/bioinfo-truth/fast-transfer/blob/3461bba68ada6bcbf617506203e0b1b49c052182/docs/relay-operations.md#完整对象的修改时间核对)要求两个修改时间按整秒一致且都已满保留期，否则保留对象、断点与容量。仍须防止其他写入端在 HEAD 后复用相同键。
+- [两轮只读核查](https://github.com/bioinfo-truth/fast-transfer/blob/3461bba68ada6bcbf617506203e0b1b49c052182/docs/relay-operations.md#自然到期的两轮只读核查)只随操作员包提供。每次查询前独立扣账，核对新旧前缀及范围外对照的完整对象和未完成上传。使用服务端时间，至少间隔 72 小时。观测到缺失后还要核对原始审计，排除人工及其他清理动作。旧探针已回收，仍须先确认账户余量和零额外费用，才能开展新的真实验证。
+- 提交 `3461bba` 在开发服务器通过 804 项禁网测试、36 项回环测试、10 项发布演练和 7 项存储 SDK 模拟测试。解包后复跑其中 274 项中转及操作员测试、12 项 HTTPS 测试和 121 项 Task 测试。三个包独立构建两次，摘要分别一致。两轮采样均使用合成响应。未访问真实 R2，未部署，云端自然过期仍待验证。
