@@ -177,7 +177,7 @@ def clean(base, n, keys, now, get):
             if release:
                 require(
                     d.get("expired_window")
-                    or d.get("event") in ("window-closed", "source-backoff"),
+                    or d.get("event") in ("window-closed", "source-backoff", "source-blocked"),
                     "missing-checkpoint",
                 )
                 require(grant.get("active") == n, "active-changed")

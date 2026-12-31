@@ -65,7 +65,10 @@ class Store:
         del self.uploads[Key]
 
     def list_multipart_uploads(self, **kw):
-        return dict(Uploads=[], IsTruncated=False)
+        return dict(
+            Uploads=[dict(Key=k, UploadId=k) for k in self.uploads if k.startswith(kw["Prefix"])],
+            IsTruncated=False,
+        )
 
 
 class Recovery(unittest.TestCase):
@@ -188,7 +191,7 @@ class Recovery(unittest.TestCase):
                 Contents=[
                     dict(Key=k, Size=v["ContentLength"], ETag=v["ETag"], LastModified=modified)
                     for k, v in self.store.objects.items()
-                ]
+                ],
             )
 
         os.utime(path, (self.now, self.now))
@@ -253,6 +256,78 @@ class Recovery(unittest.TestCase):
         self.assertIsNone(self.grant()["active"])
         self.assertEqual(self.store.puts, [(self.a, 1)])
         self.run_job(self.b)
+
+    def test_denied_during_send_parks_confirmed_bytes_and_unblocks_other_job(self):
+        self.send_errors = ["source_access_denied"]
+        with self.assertRaisesRegex(InputProblem, "source_access_denied"):
+            self.run_job(self.a)
+        g = self.grant()
+        self.assertIsNone(g["active"])
+        self.assertEqual(g["retained"][identity(self.a)]["bytes"], self.sizes[self.a])
+        status = cli.transfer(self.a, None, "status")
+        self.assertEqual(status["failure"], "source-denied")
+        self.assertEqual(status["reason"], "source_access_denied")
+        self.assertEqual(status["verified_bytes"], 0)
+        self.assertNotIn("next_retry", status)
+        self.assertFalse(self.store.aborts)
+        self.run_job(self.b)
+        self.assertEqual(self.delivered, [self.b])
+        self.assertEqual(self.store.puts.count((self.a, 1)), 1)
+
+    def test_source_change_during_retry_releases_slot_without_losing_evidence(self):
+        self.send_errors = ["short-source"]
+        self.probe_errors = [None, "source_changed"]
+        with self.assertRaisesRegex(InputProblem, "source_changed"):
+            self.run_job(self.a)
+        status = cli.transfer(self.a, None, "status")
+        self.assertEqual(status["failure"], "integrity")
+        self.assertNotIn("next_retry", status)
+        self.assertTrue(self.store.uploads)
+        self.assertIsNone(self.grant()["active"])
+        self.assertEqual(cli.transfer(self.a, None, "budget")["reason"], "source_changed")
+        self.run_job(self.b)
+        self.assertEqual(self.delivered, [self.b])
+
+    def test_status_exposes_bounded_backoff_without_private_metadata(self):
+        self.send_errors = ["short-source"] * 3
+        with self.assertRaisesRegex(InputProblem, "short-source"):
+            self.run_job(self.a)
+        status = cli.transfer(self.a, None, "status")
+        self.assertEqual(status["failure"], "source-truncated")
+        self.assertEqual(status["reason"], "short-source")
+        self.assertEqual(status["next_retry"], self.now + 300)
+        self.assertEqual(status["attempt"], 3)
+        self.assertNotIn(self.a, str(status))
+        self.assertNotIn(self.store.created[0], str(status))
+
+    def test_lost_empty_abort_reply_does_not_replay_after_backoff(self):
+        rpc = self.rpc
+
+        def refuse(role, q):
+            if q["op"] == "send":
+                return {"error": "source-connection"}
+            return rpc(role, q)
+
+        with (
+            patch.object(self, "rpc", refuse),
+            patch.object(self.store, "abort_multipart_upload", side_effect=TimeoutError()) as abort,
+        ):
+            with self.assertRaisesRegex(InputProblem, "cleanup-unknown"):
+                self.run_job(self.a)
+            self.advance(301)
+            status = cli.transfer(self.a, None, "status")
+            self.assertEqual(status["reason"], "cleanup-unknown")
+            self.assertNotIn("next_retry", status)
+            self.assertEqual(
+                cli.transfer(self.a, None, "budget")["recovery"], "reconcile-object-and-upload"
+            )
+            peer = cli.transfer(self.b, None, "budget")
+            self.assertEqual(peer["reason"], "reservation-busy")
+            self.assertNotIn(identity(self.a), str(peer))
+            with self.assertRaisesRegex(InputProblem, "cleanup-unknown"):
+                self.run_job(self.a)
+            abort.assert_called_once()
+            self.assertEqual(self.grant()["active"], identity(self.a))
 
     def test_unclassified_timeout_during_send_does_not_retry(self):
         self.send_errors = ["TimeoutError"]
@@ -450,7 +525,7 @@ class Recovery(unittest.TestCase):
             patch.object(self, "rpc", side_effect=fail_source),
             patch.object(self.store, "abort_multipart_upload", side_effect=lost),
         ):
-            with self.assertRaises(TimeoutError):
+            with self.assertRaisesRegex(InputProblem, "cleanup-unknown"):
                 self.run_job(self.b)
         self.assertEqual(self.grant()["active"], identity(self.b))
         self.advance(301)

@@ -50,7 +50,7 @@ def candidates(jobs, load):
     return allowed, blocked
 
 
-def transfer(ft, url, expected=None):
+def transfer(ft, url, expected=None, *, publisher_md5=None):
     """The caller still checks project ownership and its exact approved manifest."""
     job = identity(url)
     with (ft.A / "relay-dispatch.lock").open("a") as lock:
@@ -62,6 +62,8 @@ def transfer(ft, url, expected=None):
         reason = ready(job, state)
         if reason != "ok":
             raise PermissionError(reason)
+        if publisher_md5 is not None:
+            return ft.transfer(url, expected, "relay", publisher_md5=publisher_md5)
         return ft.transfer(url, expected, "relay")
 
 

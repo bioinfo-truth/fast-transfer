@@ -1,6 +1,8 @@
 """Bounded R2 windows. Only metadata and short-lived capabilities pass through the controller."""
 
+import gzip
 import http.client
+import zlib
 import os
 import sys
 import hashlib
@@ -246,6 +248,8 @@ def sink(q, key, n):
             src = dst if dst.exists() else f
             require(src.stat().st_size == pos, "size")
             h = hashlib.sha256()
+            publisher_md5 = q.get("publisher_md5")
+            md5 = hashlib.md5(usedforsecurity=False) if publisher_md5 is not None else None
             with src.open("rb") as inp:
                 for length, want in d["chunks"]:
                     part = hashlib.sha256()
@@ -255,10 +259,27 @@ def sink(q, key, n):
                         length -= len(b)
                         part.update(b)
                         h.update(b)
+                        if md5 is not None:
+                            md5.update(b)
                     require(part.hexdigest() == want, "transport-hash")
                 require(inp.tell() == pos, "layout")
             sha = h.hexdigest()
             require(not m["expected"] or m["expected"] == sha, "hash-mismatch")
+
+            receipt = dict(url=q["url"], sha256=sha, size=pos, verification=m["verification"])
+            if md5 is not None:
+                require(md5.hexdigest() == publisher_md5, "publisher-md5")
+                receipt["md5"] = md5.hexdigest()
+            if dst.suffix.lower() == ".gz":
+                # Read every member, including its CRC and length trailer. Do
+                # not materialize the decompressed payload on disk or in RAM.
+                try:
+                    with gzip.open(src, "rb") as compressed:
+                        while compressed.read(Mi):
+                            pass
+                except (gzip.BadGzipFile, EOFError, zlib.error) as exc:
+                    raise InputProblem("gzip-integrity") from exc
+                receipt["gzip_verified"] = True
 
             folder.mkdir(mode=0o700, exist_ok=True)
             if not dst.exists():
@@ -266,7 +287,7 @@ def sink(q, key, n):
                 os.link(str(f), str(dst))
             if f.exists() and f.samefile(dst):
                 f.unlink()
-            return dict(url=q["url"], sha256=sha, size=pos, verification=m["verification"])
+            return receipt
         require(not dst.exists(), "destination-conflict")
         if op == "space":
             require(not f.exists() or order.exists(), "existing-part")
