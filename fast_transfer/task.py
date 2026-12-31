@@ -51,6 +51,29 @@ def private_file(path):
         fail('task_private_file_required')
 
 
+def valid_upload_session(receipt, count):
+    """Recheck persisted precreate data before using a saved upload ID."""
+    if type(receipt) is not dict or set(receipt) != {
+        'uploadid', 'required', 'path', 'size', 'hashes', 'host', 'directory_id'
+    }:
+        return False
+    required = receipt['required']
+    return (
+        type(receipt['size']) is int and receipt['size'] > 0
+        and type(receipt['uploadid']) is str
+        and re.fullmatch('[A-Za-z0-9._=-]{1,512}', receipt['uploadid'])
+        and type(required) is list and len(required) <= count
+        and all(type(i) is int and 0 <= i < count for i in required)
+        and len(set(required)) == len(required)
+        and (count != 1 or required == [0])
+        and type(receipt['hashes']) is list and len(receipt['hashes']) == count
+        and all(type(h) is str and re.fullmatch('[0-9a-f]{32}', h) for h in receipt['hashes'])
+        and type(receipt['host']) is str
+        and re.fullmatch('[a-z0-9-]+(?:[.][a-z0-9-]+)*[.](?:baidu[.]com|baidupcs[.]com)', receipt['host'])
+        and type(receipt['directory_id']) is int and 0 < receipt['directory_id'] < 2**63
+    )
+
+
 def encoded(value, limit=MAX_JSON):
     raw = json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False)
     if len(raw.encode()) > limit:
@@ -454,15 +477,7 @@ class Task:
                     fail('task_operation_receipt_invalid')
             if operation == 'precreate':
                 count = (entry['size']+settings['part_bytes']-1)//settings['part_bytes']
-                if (type(receipt['uploadid']) is not str or not re.fullmatch('[A-Za-z0-9._=-]{1,4096}', receipt['uploadid'])
-                        or type(receipt['required']) is not list
-                        or any(type(i) is not int or not 0 <= i < count for i in receipt['required'])
-                        or len(set(receipt['required'])) != len(receipt['required'])
-                        or type(receipt['hashes']) is not list or len(receipt['hashes']) != count
-                        or any(not md5(h) for h in receipt['hashes'])
-                        or type(receipt['host']) is not str
-                        or not re.fullmatch('[a-z0-9-]+(?:[.][a-z0-9-]+)*[.](?:baidu[.]com|baidupcs[.]com)', receipt['host'])
-                        or not number(receipt['directory_id'])):
+                if not valid_upload_session(receipt, count):
                     fail('task_operation_receipt_invalid')
             raw = encoded(receipt, MAX_RECEIPT)
             with db:

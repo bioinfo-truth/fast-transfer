@@ -170,18 +170,21 @@ class BaiduProtocol:
             fail('protocol_path_changed')
         self.reserved = True
 
-    def begin_new(self, path, size, hashes):
-        self.write_gate()
-        if type(size) is not int or size <= 0 or not isinstance(hashes, (list, tuple)):
-            fail('protocol_shape_invalid')
+    def check_upload_limits(self, size):
         self.limits.validate(size)
-        if not self.reserved or path != self.target or self.sessions:
-            fail('protocol_not_ready')
         if (size > self.facts['quota_available'] or size > self.facts['documented_file_bytes']):
             fail('protocol_quota_insufficient')
         if (self.limits.part_bytes < 4*1024**2
                 or min(size, self.limits.part_bytes) > self.facts['documented_part_bytes']):
             fail('protocol_account_limits_unknown')
+
+    def begin_new(self, path, size, hashes):
+        self.write_gate()
+        if type(size) is not int or size <= 0 or not isinstance(hashes, (list, tuple)):
+            fail('protocol_shape_invalid')
+        if not self.reserved or path != self.target or self.sessions:
+            fail('protocol_not_ready')
+        self.check_upload_limits(size)
         count = (size+self.limits.part_bytes-1)//self.limits.part_bytes
         if len(hashes) != count or any(not isinstance(h, str) or not re.fullmatch(r'[0-9a-f]{32}', h) for h in hashes):
             fail('protocol_shape_invalid')

@@ -23,7 +23,7 @@ from .isolated_candidate import IsolatedBaiduCandidate
 from .intake import InputProblem
 from .sdk_codec import SDKRequestEncoder
 from .space import BackendNeeds, SpaceGuard
-from .task import Task, encoded, read_json, private_file, MAX_RECEIPT
+from .task import Task, encoded, read_json, private_file, MAX_RECEIPT, valid_upload_session
 from .upload_stage import TransferLimits, TransferControl, open_regular, source_identity, file_stamp, StageFailure, safe_reason
 from .workflow import digest
 from .resources import ResourceSamples
@@ -78,6 +78,14 @@ class TaskHTTP(PinnedBaiduHTTPClient):
             fail('task_write_not_journaled')
 
 
+def check_saved_session(receipt, target, size, blocks, directory_id, *, retry_part=None):
+    if (not valid_upload_session(receipt, len(blocks)) or receipt['path'] != target
+            or receipt['size'] != size or receipt['hashes'] != blocks
+            or receipt['directory_id'] != directory_id
+            or retry_part is not None and retry_part not in receipt['required']):
+        fail('task_upload_state_invalid')
+
+
 class TaskProtocol(BaiduProtocol):
     """Existing protocol with isolated-directory policy and a durable-write hook."""
     verify_directory = IsolatedBaiduCandidate.verify_directory
@@ -130,7 +138,8 @@ class TaskProtocol(BaiduProtocol):
         if self.precreate_sink is None:fail('task_write_not_journaled')
         self.precreate_sink(record)
 
-    def restore_session(self, receipt):
+    def restore_session(self, receipt, size, blocks):
+        check_saved_session(receipt, self.target, size, blocks, self.directory_id)
         host = self.locate_upload_host(self.target,receipt['uploadid'])
         session = UploadSession(self.target,receipt['size'],tuple(receipt['hashes']),
                                 receipt['uploadid'],host,tuple(receipt['required']))
@@ -244,11 +253,8 @@ def run_next(task, factory, account_sha256, *, timeout=600, checkpoint_hook=None
                 if db.execute('SELECT 1 FROM operations').fetchone():fail('task_upload_unbound_history')
                 with db:db.execute('INSERT INTO upload_context VALUES(1,?,?)',(protocol.kind,account_sha256))
             context.checkpoint()
-            facts=protocol.probe()
-            if entry['size']>facts['quota_available'] or entry['size']>facts['documented_file_bytes']:
-                fail('protocol_quota_insufficient')
-            if min(entry['size'],limits.part_bytes)>facts['documented_part_bytes']:
-                fail('protocol_account_limits_unknown')
+            protocol.probe()
+            protocol.check_upload_limits(entry['size'])
             if protocol.request_encoder.available_memory() < protocol.request_encoder.memory_admission_bytes(min(entry['size'],limits.part_bytes))+128*1024**2:
                 fail('sdk_codec_memory_budget')
             def before_mutation(req):
@@ -322,10 +328,7 @@ def run_next(task, factory, account_sha256, *, timeout=600, checkpoint_hook=None
                     session=protocol.begin_new(target,entry['size'],blocks)
                 else:
                     receipt=read_json(precreated['receipt'])
-                    if (receipt.get('path')!=target or receipt.get('hashes')!=blocks
-                            or receipt.get('size')!=identity['bytes'] or receipt.get('directory_id')!=protocol.directory_id):
-                        fail('task_upload_state_invalid')
-                    session=protocol.restore_session(receipt)
+                    session=protocol.restore_session(receipt,identity['bytes'],blocks)
                 for part in session.required:
                     context.checkpoint()
                     existing=existing_operation('part',part)

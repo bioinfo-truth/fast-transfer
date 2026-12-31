@@ -96,7 +96,7 @@ class TransferLimits:
     readback_bytes: int = 1024**2
 
     def validate(self, size):
-        for n in (self.part_bytes, self.max_file_bytes, self.max_parts, self.readback_bytes):
+        for n in (size, self.part_bytes, self.max_file_bytes, self.max_parts, self.readback_bytes):
             if type(n) is not int or n <= 0:
                 raise StageFailure('unknown_or_invalid_transfer_limits')
         if self.part_bytes > 32*1024**2 or self.readback_bytes > 1024**2 or self.max_parts > 1024:

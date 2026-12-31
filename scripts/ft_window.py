@@ -1,6 +1,8 @@
 """Bounded R2 windows. Only metadata and short-lived capabilities pass through the controller."""
 
+import errno
 import gzip
+import stat
 import http.client
 import zlib
 import os
@@ -35,6 +37,22 @@ Mi = 1024**2
 
 def room(d):
     return max(0, shutil.disk_usage(str(d)).free - 5 * 1024**3)
+
+
+def disk_call(reason, action, *args, **kwargs):
+    # Only local I/O can be classified here. A PUT exception is ambiguous.
+    try:
+        return action(*args, **kwargs)
+    except OSError as exc:
+        if exc.errno in (errno.ENOSPC, errno.EDQUOT):
+            raise InputProblem(reason) from exc
+        raise
+
+
+def write_chunk(stream, data, directory, reason):
+    require(len(data) <= room(directory), reason)
+    written = disk_call(reason, stream.write, data)
+    require(written == len(data), reason)
 
 
 def strong(tag):
@@ -163,7 +181,8 @@ def send(q, key):
     size = m["size"]
     ranged = bool(size and size > length)
     require(not ranged or m["expected"] or m["tag"], "source-validator-required")
-    require(length <= room(tempfile.gettempdir()), "space")
+    scratch = tempfile.gettempdir()
+    require(length <= room(scratch), "source-space")
     require(type(size) is int and 0 < length <= size - pos, "size")
     r = SourceWindow(q)
     try:
@@ -173,7 +192,7 @@ def send(q, key):
         for i, part in enumerate(q["parts"], 1):
             count = min(q["step"], length - sent)
             md = hashlib.md5()
-            with tempfile.TemporaryFile(dir=tempfile.gettempdir()) as buf:
+            with disk_call("source-space", tempfile.TemporaryFile, dir=scratch, buffering=0) as buf:
                 while buf.tell() < count:
                     b = r.read(min(Mi, count - buf.tell()))
                     if not b:
@@ -185,7 +204,7 @@ def send(q, key):
                         )
                     sha.update(b)
                     md.update(b)
-                    buf.write(b)
+                    write_chunk(buf, b, scratch, "source-space")
                 actual = buf.tell()
                 require(actual > 0 and count == actual, "short-source")
                 tag = '"' + md.hexdigest() + '"'
@@ -300,8 +319,21 @@ def sink(q, key, n):
             pos == d["offset"] and (f.stat().st_size if f.exists() else 0) >= pos,
             "offset",
         )
-        require(room(base) >= length, "space")
-        save(order, d)
+        # A killed worker can leave an unverified suffix. Only the private
+        # regular file bound to this checkpoint may be shortened.
+        if f.exists():
+            info = f.stat()
+            require(
+                order.exists() and stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
+                "existing-part",
+            )
+            require(sum(size for size, _ in d.get("chunks", [])) == pos, "offset")
+            if info.st_size > pos:
+                with f.open("r+b", buffering=0) as out:
+                    out.truncate(pos)
+                    os.fsync(out.fileno())
+        require(room(base) >= length, "receiver-space")
+        disk_call("receiver-space", save, order, d)
         conn, path = endpoint(q["cap"], key)
         try:
             conn.request(
@@ -317,17 +349,24 @@ def sink(q, key, n):
                 "object-changed",
             )
             sha = hashlib.sha256()
-            with f.open("r+b" if f.exists() else "xb") as out:
-                out.truncate(pos)
+            with disk_call(
+                "receiver-space", f.open, "r+b" if f.exists() else "xb", buffering=0
+            ) as out:
                 out.seek(pos)
-                while out.tell() < end:
-                    b = resp.read(min(Mi, end - out.tell()))
-                    require(b, "short-r2")
-                    out.write(b)
-                    sha.update(b)
-                out.flush()
-                os.fsync(out.fileno())
-            require(sha.hexdigest() == q["sha"], "window-hash")
+                try:
+                    while out.tell() < end:
+                        b = resp.read(min(Mi, end - out.tell()))
+                        require(b, "short-r2")
+                        write_chunk(out, b, base, "receiver-space")
+                        sha.update(b)
+                    disk_call("receiver-space", os.fsync, out.fileno())
+                    require(sha.hexdigest() == q["sha"], "window-hash")
+                except Exception:
+                    # Once save() begins the rename may have committed. Keep
+                    # rollback strictly before that boundary.
+                    out.truncate(pos)
+                    os.fsync(out.fileno())
+                    raise
             d.update(offset=end, last=q["sha"])
             d.setdefault("chunks", []).append([length, q["sha"]])
             if m["size"] is None:

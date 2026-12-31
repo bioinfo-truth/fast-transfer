@@ -11,11 +11,13 @@ from pathlib import Path
 from ft_public_worker import identity, require, save, InputProblem
 from ft_account import TIER, authorized, check_account, project_peak
 from ft_recovery import (
+    COOLDOWN,
     TRANSIENT,
     SEND_TRANSIENT,
     SOURCE_HOLD,
     failure_class,
     check_retry,
+    park_window,
     part_inventory,
     prefix_length,
     release_after_failure,
@@ -216,11 +218,25 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
             require(
                 row["offset"] == d["pos"]
                 and row["nonce"] == previous.get("nonce")
-                and previous.get("upload")
-                and "parts" not in previous
-                and row["bytes"] == min(spec["width"], meta["size"] - d["pos"]),
+                and previous.get("upload"),
                 "retained-binding",
             )
+            limit = min(spec["width"], meta["size"] - d["pos"])
+            if "etag" in row:
+                require(
+                    row["etag"] == previous.get("etag")
+                    and previous.get("parts")
+                    and previous.get("length") == row["bytes"] <= limit
+                    and not previous.get("received"),
+                    "retained-binding",
+                )
+                # Don't spend a storage operation or reset the cleanup clock
+                # just because the receiving disk is still full.
+                room = ask("space", meta=meta, pos=d["pos"])
+                require(room["offset"] == d["pos"], "offset")
+                require(room["space"] >= row["bytes"], "receiver-space")
+            else:
+                require("parts" not in previous and row["bytes"] == limit, "retained-binding")
         elif d.get("window"):
             require(budget.d.get("active") == n, "window-not-reserved")
         if "expired_window" in d:
@@ -262,7 +278,14 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
             w = d.setdefault("window", {})
             obj = head()
             if n in retained:
-                require(not obj, "retained-object")
+                if "etag" in retained[n]:
+                    require(obj, "retained-object")
+                    check_window_object(w, obj)
+                    budget.d["peak"] += retained.pop(n)["bytes"]
+                    budget.d["active"] = n
+                    budget.spend()
+                else:
+                    require(not obj, "retained-object")
             if not w:
                 require(not obj, "collision")
                 room = ask("space", meta=meta, pos=pos)
@@ -417,16 +440,31 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                     require(budget.d["end"] - time.time() > 1800, "reservation-ending")
                     cap = s.generate_presigned_url("get_object", Params=k, ExpiresIn=1800)
                     budget.spend(b=1)
-                    ans = ask(
-                        "sink",
-                        pos=pos,
-                        meta=meta,
-                        length=w["length"],
-                        sha=w["sha"],
-                        etag=obj["ETag"],
-                        cap=cap,
-                    )
+                    try:
+                        ans = ask(
+                            "sink",
+                            pos=pos,
+                            meta=meta,
+                            length=w["length"],
+                            sha=w["sha"],
+                            etag=obj["ETag"],
+                            cap=cap,
+                        )
+                    except InputProblem as exc:
+                        if exc.code == "receiver-space":
+                            d["retry"] = dict(
+                                reason=exc.code,
+                                category="capacity",
+                                attempt=1,
+                                at=time.time() + COOLDOWN,
+                            )
+                            log("receiver-backoff")
+                            park_window(d, budget, w["length"], etag=w["etag"])
+                            budget.d["active"] = None
+                            budget.spend()
+                        raise
                     require(ans["offset"] == pos + w["length"], "offset")
+                    d.pop("retry", None)
                     w["received"] = True
                     log("window-verified")
                 budget.check(0, 1)

@@ -17,6 +17,7 @@ RESUMABLE = frozenset(
         "window-plan",
         "window-closed",
         "source-backoff",
+        "receiver-backoff",
         "received",
         "complete",
         "relay-expired",

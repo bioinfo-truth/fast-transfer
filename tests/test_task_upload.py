@@ -118,6 +118,23 @@ class TaskUploadTests(unittest.TestCase):
     def run_upload(self,**kwargs):return run_next(self.task,self.factory,ACCOUNT,**kwargs)
     def count(self,name):return self.cloud.events.count(name)
 
+    def test_invalid_saved_part_list_stops_before_locate(self):
+        self.prepare()
+        self.cloud.drop_locate = True
+        with self.assertRaises(StageFailure):
+            self.run_upload()
+        with self.task.locked() as db:
+            original = json.loads(db.execute("SELECT receipt FROM operations WHERE operation='precreate'").fetchone()[0])
+        before = list(self.cloud.events)
+        for change in ([0, 0], [True], [-1], [1], [], None):
+            with self.subTest(required=change):
+                with self.task.locked() as db, db:
+                    db.execute("UPDATE operations SET receipt=? WHERE operation='precreate'",
+                               (json.dumps(dict(original, required=change)),))
+                with self.assertRaisesRegex(StageFailure, 'task_upload_state_invalid'):
+                    self.run_upload()
+                self.assertEqual(self.cloud.events, before)
+
     def test_full_sdk_task_flow_is_verified_but_fixture_is_never_real(self):
         self.prepare();r=self.run_upload()
         self.assertEqual(r['status'],'test_cloud_verified');self.assertFalse(r['cloud_verified']);self.assertFalse(r['delivered'])
