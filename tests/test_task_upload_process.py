@@ -123,3 +123,15 @@ class UploadProcessTests(unittest.TestCase):
         for operation in ('directory','precreate','part:0','part:1','commit'):
             self.assertEqual(cloud.events.count(operation),1)
         self.assertEqual(reopened.view()['files'][0]['phase'],'test_cloud_verified')
+
+    def test_kill_after_commit_then_account_full_only_reads_back(self):
+        self.prepare()
+        save_cloud(self.cloud, self.snapshot)
+        self.kill_at('commit:-1')
+        cloud = load_cloud(self.snapshot)
+        events = list(cloud.events)
+        cloud.free = 0
+        save_cloud(cloud, self.snapshot)
+        cloud = self.finish()
+        self.assertEqual(cloud.events, events + ['readback'])
+        self.assertEqual(self.task.view()['files'][0]['phase'], 'test_cloud_verified')

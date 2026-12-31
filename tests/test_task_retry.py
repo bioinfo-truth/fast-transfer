@@ -107,3 +107,14 @@ class PartRetryTests(unittest.TestCase):
         with self.assertRaisesRegex(StageFailure,'identity_changed'):
             retry_unknown_part(self.task,self.factory,'0'*64,0,approved_task_spec_sha256=self.task.view()['task_spec_sha256'])
         self.assertEqual(self.factory_calls,calls)
+
+    def test_wrong_session_intent_rejects_retry_before_lookup_or_consuming_attempt(self):
+        self.lose_part_response()
+        with self.task.locked() as db, db:
+            db.execute("UPDATE operations SET intent_sha256=? WHERE operation='precreate'", ('0'*64,))
+        calls = self.factory_calls
+        with self.assertRaisesRegex(StageFailure, 'task_upload_state_invalid'):
+            self.retry()
+        self.assertEqual(self.factory_calls, calls)
+        self.assertEqual(self.count('part:0'), 1)
+        self.assertEqual(self.task.view()['unknown_operations'], 1)

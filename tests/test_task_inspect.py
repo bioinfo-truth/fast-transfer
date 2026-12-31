@@ -84,3 +84,27 @@ class InspectionTests(unittest.TestCase):
         calls=self.factory_calls
         with self.assertRaisesRegex(InputProblem,'commit_only'):self.inspect()
         self.assertEqual(self.factory_calls,calls)
+
+    def test_unknown_commit_needs_identity_and_content_but_no_write_quota(self):
+        exchange = fixture.MemoryAPI.exchange
+        calls = []
+
+        def read_only(client, request):
+            self.assertEqual(request.method, 'GET')
+            self.assertFalse(request.url.endswith('/api/quota'))
+            calls.append(request.params.get('method', request.purpose))
+            return exchange(client, request)
+
+        with unittest.mock.patch.object(fixture.MemoryAPI, 'exchange', read_only):
+            result = self.inspect()
+        self.assertFalse(result['remote_mutations'])
+        self.assertEqual(calls, ['uinfo', 'filemetas', 'filemetas', 'readback'])
+
+    def test_missing_part_receipt_keeps_commit_unknown_before_any_lookup(self):
+        with self.task.locked() as db, db:
+            db.execute("DELETE FROM operations WHERE operation='part'")
+        before = self.factory_calls
+        with self.assertRaisesRegex(StageFailure, 'task_upload_state_invalid'):
+            self.inspect()
+        self.assertEqual(self.factory_calls, before)
+        self.assertEqual(self.task.view()['unknown_operations'], 1)

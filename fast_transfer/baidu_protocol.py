@@ -130,14 +130,17 @@ class BaiduProtocol:
         finally:
             reply.close()
 
-    def probe(self):
+    def verify_identity(self):
         user = self.request('GET', NAS, {'method': 'uinfo', 'vip_version': 'v2'})
         if type(user.get('uk')) is not int or user['uk'] <= 0:
             fail('protocol_shape_invalid')
         fingerprint = hashlib.sha256(str(user['uk']).encode()).hexdigest()
         if fingerprint != self.account:
             fail('protocol_identity_mismatch')
-        vip = user.get('vip_type')
+        return user.get('vip_type')
+
+    def probe(self):
+        vip = self.verify_identity()
         if type(vip) is not int or vip not in (0, 1, 2):
             fail('protocol_account_limits_unknown')
         quota = self.request('GET', QUOTA, {'checkfree': 1, 'checkexpire': 1})
@@ -146,7 +149,7 @@ class BaiduProtocol:
             fail('protocol_account_limits_unknown')
         # Documentation-derived ceilings, NOT an entitlement/permission probe.
         file_gb, part_mb = ((4, 4), (10, 16), (20, 32))[vip]
-        self.facts = {'account_sha256': fingerprint, 'vip_type': vip,
+        self.facts = {'account_sha256': self.account, 'vip_type': vip,
                       'quota_available': quota['total']-quota['used'],
                       'documented_file_bytes': file_gb*1000**3,
                       'documented_part_bytes': part_mb*1000**2,

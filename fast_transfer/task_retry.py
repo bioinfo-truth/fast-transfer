@@ -7,11 +7,10 @@ import re
 import time
 
 from .task import encoded, read_json, MAX_RECEIPT
-from .task_upload import TaskProtocol, UploadContext, METADATA_CAP, _operation, request_fingerprint, check_saved_session
+from .task_upload import TaskProtocol, UploadContext, METADATA_CAP, _operation, request_fingerprint, UploadHistory
 from .space import BackendNeeds, SpaceGuard
 from .upload_stage import TransferControl, TransferLimits, open_regular, source_identity, file_stamp
 from .baidu_http import fail
-from .workflow import digest
 
 
 def retry_unknown_part(task, factory, account_sha256, part, *, approved_task_spec_sha256, timeout=600):
@@ -25,7 +24,9 @@ def retry_unknown_part(task, factory, account_sha256, part, *, approved_task_spe
         unknowns=db.execute("SELECT * FROM operations WHERE outcome='unknown'").fetchall()
         if len(unknowns)!=1 or unknowns[0]['operation']!='part' or unknowns[0]['part']!=part:
             fail('task_retry_requires_one_unknown_part')
-        original=unknowns[0];index=original['idx'];entry=manifest['files'][index]
+        original=unknowns[0];index=original['idx']
+        if type(index) is not int or not 0 <= index < len(rows):fail('task_upload_state_invalid')
+        entry=manifest['files'][index]
         if rows[index]['phase']!='uploading' or part >= (entry['size']-1)//settings['part_bytes']:
             fail('task_retry_nonfinal_part_required')
         if _operation(db,index,'commit') is not None:fail('task_retry_scope_invalid')
@@ -45,14 +46,9 @@ def retry_unknown_part(task, factory, account_sha256, part, *, approved_task_spe
             if (any(stored.get(k)!=identity[k] for k in ('bytes','md5','sha256'))
                     or any(entry.get(k) and entry[k].lower()!=identity[k] for k in ('md5','sha256'))):fail('source_changed')
             target='/apps/'+settings['app_name']+'/mvp-validation/'+task.job_id+'/'+entry['name']
-            intent={'task_spec_sha256':spec,'account_sha256':account_sha256,'source_sha256':identity['sha256'],
-                    'target':target,'operation':'part','part':part,'part_md5':blocks[part]}
-            if original['intent_sha256']!=digest(intent):fail('task_upload_state_invalid')
-            pre=_operation(db,index,'precreate');directory=_operation(db,0,'directory')
-            if pre is None or directory is None or pre['outcome']!='confirmed' or directory['outcome']!='confirmed':fail('task_upload_state_invalid')
-            session_receipt=read_json(pre['receipt']);directory_receipt=read_json(directory['receipt'])
-            check_saved_session(session_receipt, target, entry['size'], blocks,
-                                directory_receipt['fs_id'], retry_part=part)
+            history = UploadHistory(db, rows[index], spec, account_sha256, target, identity, blocks,
+                                    settings['part_bytes'], unknown=('part', part))
+            intent = history.intent('part', part)
             limits=TransferLimits(settings['part_bytes'],settings['max_file_bytes'],1024);limits.validate(entry['size'])
             try:
                 protocol=factory(target,identity,limits,settings['app_name'])
@@ -65,10 +61,9 @@ def retry_unknown_part(task, factory, account_sha256, part, *, approved_task_spe
                 protocol.probe()
                 protocol.check_upload_limits(entry['size'])
                 if protocol.request_encoder.available_memory()<protocol.request_encoder.memory_admission_bytes(limits.part_bytes)+128*1024**2:fail('sdk_codec_memory_budget')
-                protocol.directory_id=directory_receipt['fs_id']
-                if directory_receipt['path']!=protocol.directory:fail('task_upload_state_invalid')
+                protocol.directory_id=history.directory_id
                 protocol.verify_directory();protocol.reserved=True
-                session=protocol.restore_session(session_receipt,entry['size'],blocks)
+                session=protocol.restore_session(history.session,entry['size'],blocks)
                 size=min(limits.part_bytes,entry['size']-part*limits.part_bytes)
                 source.seek(part*limits.part_bytes);data=source.read(size)
                 if file_stamp(source)!=stamp:fail('source_changed')
