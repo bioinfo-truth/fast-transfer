@@ -298,11 +298,26 @@ env -i PATH=/usr/bin:/bin /usr/bin/python3 -ISB tests/support/run_workflow_isola
 env -i PATH=/usr/bin:/bin /usr/bin/python3 -ISB tests/support/run_workflow_isolated.py support.rehearse_relay_release
 ```
 
+### 窗口关闭与下一窗创建之间的中断
+
+上一窗已经接收并确认临时对象消失后，控制端在 `window-closed` 内保存 `close_release`。摘要绑定当前账本的窗口随机值、订单、清单授权、源信息、切片配置、偏移和全部窗口记录。它用于发现记录不一致，不能替代接收端的字节校验。
+
+- **关闭后进程退出**。原单仍占名额时，原单重入或其他已授权订单的调度可在共享锁和原单锁内复核回执并补记释放。补记不调用远端，不退还已经用掉的操作，不标记交付。其他项目随后重新检查自身额度。窗口身份或摘要冲突时报告 `lost-checkpoint`，保留原名额。
+- **后续盘点发现冲突**。清理器发现原键仍有对象或上传，或开始单键复核后未能读完整份清单，会禁止使用旧回执本地释放。此时等待 `cleanup-release-pending` 解除。清理器需重新核实缺失，不凭关闭记录删除同名内容。旧版日志缺少关闭回执时等待保留期届满，重新核对末窗键。文件还有剩余时也核对下一窗键。
+- **新上传尚未发出**。进入新窗口前先保存计划，清除上一窗的释放回执。取得名额时，账本写入 `precreate`。创建操作的扣账和移除该标记在一次原子保存中完成，随后才允许调用存储。若计划或 `create-intent` 与尚未扣账的标记匹配，`--budget` 返回 `create-release-pending`。调度器或清理器可恢复计划、释放名额。恢复时再次中断仍可重入。继续旧订单前需回读校验上一窗。
+- **创建操作已扣账**。没有明确的未发送证明时，`create-intent` 仍报告 `reconcile-create`，不得自动重发。仅恢复旧的计划文件也不能覆盖已发请求。部署时控制端、队列和清理器应一起切换，回滚前先核对活动账本和在途请求。
+
+本机回归使用内存存储和临时接收目录，包括持锁进程退出、跨项目接手、重放旧日志、账户续期、盘点冲突、操作扣账前后中断和接收端字节改变。没有访问真实存储。
+
+```sh
+env -i PATH=/usr/bin:/bin /usr/bin/python3 -ISB tests/support/run_workflow_isolated.py test_ft_inventory test_ft_finalization test_ft_abort_recovery test_ft_queue_reconcile test_ft_recovery test_ft_dynamic test_ft_prefix_audit test_ft_park_recovery test_ft_retry_budget test_ft_expiry test_ft_pool test_ft_cleanup
+```
+
 ### 分页清单与中断后的额度释放
 
 - 每日盘点分别读完对象和未完成上传的所有页面。每次请求先扣账户操作额度。分页标记丢失、重复、对象计数冲突或中途超出额度时，废弃这轮全局清单并报告失败，保留上次成功时间。已知订单仍可在剩余额度内按原键独立复核。发现同一键有多个版本或并存的上传时，保留现场。
 - 每笔订单加锁后才读取日志。损坏的日志会触发复核，其他订单仍继续处理。每日盘点的成功时间只说明全局清单完整，各订单的处理结果需单独查看。清理回执已写入、容量尚未归还时，必须重新确认原键下的对象和上传均不存在才能补记账。此时出现的新对象不会按旧回执删除。
-- 窗口已关闭或空上传已取消，但执行名额尚未释放时，按该订单日志修改时间和末次事件时间中较晚的一个计算保留期。默认 24 小时，可用 `FT_PAUSE_RETENTION_HOURS` 调整。期满后核对末窗偏移和摘要格式，或确认取消意图和失败事件相邻，并确认远端原键已空。共享账本的其他活动不会延长该订单的保留期。释放名额后，续传仍须验证接收端字节。
+- 窗口已关闭或空上传已取消，调度器尚未补记释放时，定时清理器按该订单日志修改时间和末次事件时间中较晚的一个计算保留期。默认 24 小时，可用 `FT_PAUSE_RETENTION_HOURS` 调整。期满后核对末窗偏移和摘要格式，或确认取消意图和失败事件相邻，并确认远端原键已空。共享账本的其他活动不会延长该订单的保留期。释放名额后，续传仍须验证接收端字节。
 
 在本机执行以下禁网回归。第二条可选，`SDK_DIR` 指向预先安装 boto3 及全部依赖的独立目录。也可为 `scripts/check-m1-release.py` 追加 `--storage-sdk-dir "$SDK_DIR"`，在解包后的中转代码上复测，并在 `verification.json` 中记录数量和 SDK 版本。
 

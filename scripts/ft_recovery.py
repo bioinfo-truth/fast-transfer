@@ -181,7 +181,37 @@ def check_parked_parts(d, parts):
         require(prefix_proof(d, parts) == window["audited_prefix"], "retained-binding")
 
 
-def closed_windows_proof(d, ledger):
+def checkpoint_proof(d, nonce, phase):
+    """Bind a pre-create reservation or confirmed deletion to this exact checkpoint."""
+    data = [
+        phase, d["n"], nonce, d.get("approval"), d["meta"], d["spec"], d["pos"],
+        d.get("windows"), d.get("retry"),
+    ]
+    return hashlib.sha256(
+        json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def check_precreate(d, ledger):
+    """The create debit removes this marker before the first possible request."""
+    nonce = ledger.get("window_nonce")
+    event = d.get("event")
+    require(
+        ledger.get("active") == d["n"]
+        and d["n"] not in ledger.get("retained", {})
+        and type(nonce) is str and re.fullmatch("[a-f0-9]{32}", nonce)
+        and event in ("window-plan", "create-intent", "checkpoint-reconciled", "source-backoff")
+        and d.get("route") == "r2"
+        and d.get("history") and d["history"][-1][0] == event
+        and not ({"record", "expired_window", "close_release", "abort_release", "failure"} & d.keys())
+        and (d.get("window") == {"nonce": nonce} if event == "create-intent" else "window" not in d)
+        and ledger.get("precreate") == checkpoint_proof(d, nonce, "precreate"),
+        "lost-checkpoint",
+    )
+    check_open_offset(d, "lost-checkpoint")
+
+
+def closed_windows_proof(d, ledger, *, timer=False):
     """The scheduler and timer must agree before releasing a closed window."""
     event, history = d.get("event"), d.get("history")
     size, pos = d.get("meta", {}).get("size"), d.get("pos")
@@ -209,7 +239,25 @@ def closed_windows_proof(d, ledger):
         and 0 < pos <= size,
         "lost-checkpoint",
     )
-    return windows_digest(d.get("windows"), pos, controller=True)
+    digest = windows_digest(d.get("windows"), pos, controller=True)
+    if ledger.get("active"):
+        receipt = d.get("close_release")
+        if "close_release" not in d:
+            # A pre-upgrade journal cannot prove which session closed. Only
+            # the timer may reconcile it using fresh remote inventories.
+            require(timer, "cleanup-release-pending")
+        else:
+            nonce = ledger.get("window_nonce")
+            require(
+                isinstance(receipt, dict)
+                and type(nonce) is str
+                and re.fullmatch("[a-f0-9]{32}", nonce)
+                and receipt.get("proof") == checkpoint_proof(d, nonce, "closed")
+                and "abort_release" not in d,
+                "lost-checkpoint",
+            )
+            require(timer or "recheck" not in receipt, "cleanup-release-pending")
+    return digest
 
 
 def last_checkpoint(d):
@@ -536,12 +584,12 @@ def check_abort_release(d, grant, *, timer=False):
         ),
         "abort-binding",
     )
-    check_abort_offset(d)
+    check_open_offset(d)
     require(timer or "recheck" not in receipt, "cleanup-release-pending")
 
 
-def check_abort_offset(d):
-    require(type(d.get("pos")) is int and 0 <= d["pos"] < d["meta"]["size"], "abort-binding")
+def check_open_offset(d, code="abort-binding"):
+    require(type(d.get("pos")) is int and 0 <= d["pos"] < d["meta"]["size"], code)
     if d["pos"]:
         windows_digest(d.get("windows"), d["pos"], controller=True)
     else:
@@ -568,7 +616,7 @@ def check_abort_request(d, grant):
         "abort-binding",
     )
     check_window_owner(d, grant)
-    check_abort_offset(d)
+    check_open_offset(d)
 
 
 def confirm_empty_abort(d, log, budget, s, up, head):

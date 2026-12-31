@@ -276,6 +276,9 @@ def clean(base, n, keys, now, get, *, inventory_complete=False, reserved=None):
                 and d["pos"] >= 0,
                 "binding",
             )
+        if release and "precreate" in grant:
+            finish_pending_release(base, n, d)
+            return
         if d.get("event") == "abort-requested" or (w and w.get("aborting")):
             check_abort_request(d, grant)
         if release:
@@ -286,7 +289,7 @@ def clean(base, n, keys, now, get, *, inventory_complete=False, reserved=None):
             grant = finish_pending_release(base, n, d)
             release = False
         if release and d.get("event") == "window-closed":
-            closed_windows_proof(d, grant)
+            closed_windows_proof(d, grant, timer=True)
         if w:
             current = PREFIX + n + "-" + str(d["pos"]) + ".bin"
             keys.add(current)
@@ -313,19 +316,13 @@ def clean(base, n, keys, now, get, *, inventory_complete=False, reserved=None):
             # inventory debit and unrelated approval rewrites the shared ledger.
             event, at = d["history"][-1]
             require(event == d.get("event"), "missing-checkpoint")
-            receipt = d.get("abort_release", {})
-            key = PREFIX + n + "-" + str(d["pos"]) + ".bin"
-            if now - max(path.stat().st_mtime, at) < retention and not (
-                receipt and (key in keys or "recheck" in receipt)
-            ):
-                return
-            # A later inventory can supersede the original absence receipt.
-            # Fence local repair before a fresh lookup, even if it fails.
-            if receipt and "recheck" not in receipt and (key in keys or not inventory_complete):
-                receipt["recheck"] = True
-                save(path, d)
             if event == "window-closed":
-                offset = d["windows"][-1][0]
+                receipt = d.get("close_release", {})
+                offsets = [d["windows"][-1][0]]
+                if not receipt and d["pos"] < d["meta"]["size"]:
+                    # Older journals do not link the closed window to a nonce.
+                    # The reservation could already refer to the next upload.
+                    offsets.append(d["pos"])
             else:
                 require(
                     event in ("source-backoff", "source-blocked")
@@ -333,9 +330,21 @@ def clean(base, n, keys, now, get, *, inventory_complete=False, reserved=None):
                     and d["history"][-2][0] == "abort-requested",
                     "missing-checkpoint",
                 )
-                offset = d["pos"]
+                receipt = d.get("abort_release", {})
+                offsets = [d["pos"]]
+            targets = {PREFIX + n + "-" + str(pos) + ".bin" for pos in offsets}
+            conflict = bool(targets & keys)
+            if now - max(path.stat().st_mtime, at) < retention and not (
+                receipt and (conflict or "recheck" in receipt)
+            ):
+                return
+            # A later inventory can supersede the original absence receipt.
+            # Fence local repair before a fresh lookup, even if it fails.
+            if receipt and "recheck" not in receipt and (conflict or not inventory_complete):
+                receipt["recheck"] = True
+                save(path, d)
             if not inventory_complete:
-                keys.add(PREFIX + n + "-" + str(offset) + ".bin")
+                keys.update(targets)
         for key in sorted(keys):
             match = PATTERN.fullmatch(key)
             require(match and match[1] == n, "scope")

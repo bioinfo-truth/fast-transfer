@@ -218,6 +218,8 @@ def install(base, snapshot):
                 row[field] = old[field]
             if old.get("active") and "window_nonce" in old:
                 row["window_nonce"] = old["window_nonce"]
+                if "precreate" in old:
+                    row["precreate"] = old["precreate"]
             require(set(old["projects"]) <= set(projects), "missing-projects")
             if prev["period_start"] == snapshot["period_start"]:
                 require(prev["period_end"] == snapshot["period_end"], "period-conflict")

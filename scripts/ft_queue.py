@@ -43,6 +43,9 @@ def ready(job, record, *, claim=None):
         failure = record["failure"]
         reason = failure.get("reason") if isinstance(failure, dict) else None
         return reason if isinstance(reason, str) and reason and reason != "ok" else "review"
+    if record.get("event") == "create-intent":
+        if ft_dynamic.reservation_status(job, claim=claim)["reason"] == "create-release-pending":
+            return "create-release-pending"
     if record.get("window") and record.get("event") in ft_dynamic.UNCERTAIN:
         return ft_dynamic.UNCERTAIN[record["event"]]
     if record.get("event", "new") not in RESUMABLE:
@@ -54,9 +57,12 @@ def ready(job, record, *, claim=None):
 
 def dispatch_ready(job, record, *, claim=None):
     reason = ready(job, record, claim=claim)
-    if reason in ("reservation-busy", "park-release-pending", "abort-release-pending") and (
-        ft_dynamic.recover_pending_release(job, claim)
-    ):
+    if reason in (
+        "reservation-busy", "park-release-pending", "abort-release-pending", "create-release-pending"
+    ) and ft_dynamic.recover_pending_release(job, claim):
+        if reason == "create-release-pending":
+            # The on-disk plan can supersede the caller's stale create intent.
+            return ft_dynamic.reservation_status(job, claim=claim)["reason"]
         return ready(job, record, claim=claim)
     return reason
 

@@ -21,6 +21,8 @@ from ft_recovery import (
     failure_class,
     check_retry,
     closed_windows_proof,
+    checkpoint_proof,
+    check_precreate,
     park_window,
     commit_park,
     confirm_empty_abort,
@@ -138,6 +140,9 @@ class Budget:
                 and "pos" in record,
                 "lost-checkpoint",
             )
+        if self.d.get("active") and record.get("event") == "window-plan":
+            # A restored plan cannot supersede an already issued create.
+            raise InputProblem("lost-checkpoint")
         if held or not self.d.get("active"):
             check_retained_window(record, held, record.get("window"))
         final = "pos" in record and record["pos"] == record.get("meta", {}).get("size")
@@ -205,9 +210,23 @@ def finish_pending_release(base, n, d):
         "retained-binding",
     )
     budget = Budget(n, claim=d.get("approval"), base=base)
-    if "abort_release" in d:
-        check_abort_release(d, budget.d)
+    if "precreate" in budget.d or d.get("event") == "window-closed" or "abort_release" in d:
         require(budget.scoped_size in (None, d["meta"]["size"]), "manifest-length")
+        if "precreate" in budget.d:
+            check_precreate(d, budget.d)
+            if d["event"] == "create-intent":
+                # Keep the ledger marker through this write. A second crash
+                # leaves an ordinary plan that passes the same proof.
+                d.pop("window")
+                d["event"] = "window-plan"
+                d["history"].append([d["event"], time.time()])
+                save(base / (n + ".json"), d)
+            budget.d.pop("precreate")
+        elif d.get("event") == "window-closed":
+            require(budget.d.get("active") == n, "lost-checkpoint")
+            closed_windows_proof(d, budget.d)
+        else:
+            check_abort_release(d, budget.d)
         budget.d["active"] = None
         budget.spend()
     else:
@@ -237,7 +256,12 @@ def recover_pending_release(requester, claim):
                 fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 require(not path.is_symlink() and path.is_file(), "unsafe")
                 d = json.loads(path.read_bytes())
-                if "park_intent" not in d.get("window", {}) and "abort_release" not in d:
+                if (
+                    "park_intent" not in d.get("window", {})
+                    and "abort_release" not in d
+                    and "precreate" not in grant
+                    and d.get("event") != "window-closed"
+                ):
                     return False
                 finish_pending_release(B, n, d)
                 return True
@@ -283,7 +307,7 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                     d[field] = budget.entry[key]
         check_window_owner(d, budget.d)
         if budget.d.get("active") == n and (
-            "park_intent" in d.get("window", {}) or "abort_release" in d
+            "precreate" in budget.d or "park_intent" in d.get("window", {}) or "abort_release" in d
         ):
             finish_pending_release(B, n, d)
             budget = Budget(n, owner, claim)
@@ -426,7 +450,7 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
         if "expired_window" in d:
             reconcile_expiry(d, ask)
             log("checkpoint-reconciled")
-        elif d.get("event") in ("checkpoint-reconciled", "window-closed") or (
+        elif d.get("event") in ("checkpoint-reconciled", "window-closed", "window-plan") or (
             d.get("event") == "source-backoff" and not previous
         ):
             require(not previous, "lost-checkpoint")
@@ -488,13 +512,21 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                 require(budget.d["end"] - time.time() > 1800, "reservation-ending")
                 # Retire the prior absence receipt before reserving a new nonce,
                 # including a crash between the ledger and create-intent writes.
-                if "abort_release" in d:
-                    d.pop("abort_release")
-                    save(B / (n + ".json"), {k: v for k, v in d.items() if k != "window"})
+                if "abort_release" in d or d.get("event") == "window-closed":
+                    d.pop("abort_release", None)
+                    d.pop("close_release", None)
+                    d.pop("window")
+                    log("window-plan")
+                    d["window"] = w
                 w["nonce"] = secrets.token_hex(16)
-                budget.d.update(active=n, window_nonce=w["nonce"])
+                budget.d.update(
+                    active=n, window_nonce=w["nonce"],
+                    precreate=checkpoint_proof(d, w["nonce"], "precreate"),
+                )
                 budget.spend()
                 log("create-intent")
+                # Debit and invalidate the local-only reservation atomically.
+                budget.d.pop("precreate")
                 budget.spend(a=1)
                 w["upload"] = s.create_multipart_upload(
                     **k,
@@ -719,6 +751,9 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                 spec.update(width=32 * Mi, step=32 * Mi)
                 d["prefix_reconciled"] = dict(pos=pos, length=w["length"], sha=w["sha"])
             d.pop("window")
+            if "window_nonce" in budget.d:
+                require(budget.d["window_nonce"] == w["nonce"], "binding")
+                d["close_release"] = dict(proof=checkpoint_proof(d, w["nonce"], "closed"))
             log("window-closed")
             budget.d["active"] = None
             budget.spend()
@@ -751,6 +786,7 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
             and (not d.get("expected") or d["expected"] == rec["sha256"]),
             "receipt",
         )
+        d.pop("close_release", None)
         d["record"] = rec
         log("received")
 
@@ -794,6 +830,9 @@ def reservation_status(n, owner=False, claim=None):
                     return dict(allowed=False, reason="not-reserved")
                 require(d.get("route") in (None, "r2"), "legacy-direct-paused")
                 check_window_owner(d, row)
+                if row.get("active") == n and "precreate" in row:
+                    check_precreate(d, row)
+                    return dict(result, reason="create-release-pending", recovery="wait-for-cleanup")
                 if row.get("active") == n and "park_intent" in d.get("window", {}):
                     return dict(result, reason="park-release-pending", recovery="wait-for-cleanup")
                 if row.get("active") == n and "abort_release" in d:
@@ -849,6 +888,6 @@ def reservation_status(n, owner=False, claim=None):
             result["recovery"] = "wait-for-retry"
         elif exc.code in ("operations-exhausted", "project-exhausted", "reservation-ending"):
             result["recovery"] = "wait-for-approved-budget"
-    except (OSError, TypeError, ValueError, KeyError, OverflowError):
+    except (OSError, TypeError, ValueError, KeyError, IndexError, AttributeError, OverflowError):
         result = dict(allowed=False, reason="invalid-allocation")
     return result

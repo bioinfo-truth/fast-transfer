@@ -131,7 +131,14 @@ def transfer(url, expected, mode, *, cut=False, publisher_md5=None, claim=None):
         require(
             state.get("approval") == (list(claim) if claim is not None else None), "not-reserved"
         )
-        return status(state)
+        result = status(state)
+        if state.get("event") in ("create-intent", "window-plan"):
+            from ft_dynamic import reservation_status
+
+            budget = reservation_status(n, claim=claim)
+            if budget["reason"] == "create-release-pending":
+                result.update(reason=budget["reason"], recovery=budget["recovery"])
+        return result
     A.mkdir(parents=True, mode=0o700, exist_ok=True)
     with (A / (n + ".lock")).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
