@@ -36,6 +36,8 @@ M1–M3 验收后开展小范围科研试用。各阶段沿用现有 Issues，�
 
 ### M1 执行顺序
 
+**当前优先解决 [#10](https://github.com/bioinfo-truth/fast-transfer/issues/10) 和 [#12](https://github.com/bioinfo-truth/fast-transfer/issues/12)。** 本轮在开发服务器进行隔离验证和发布包复建。运行端部署、真实订单验收与云端自然到期观察留到部署阶段。详见[中转与回收验证记录](https://github.com/bioinfo-truth/fast-transfer/wiki/R2-Multi-Order#m1-开发服务器验收)。
+
 1. 先处理 [#10 中转清理](https://github.com/bioinfo-truth/fast-transfer/issues/10)。验证下游失败、中断和删除回执丢失后，能核对归属并回收完整对象与未完成上传。保护活跃任务和暂停期内的断点，暂停默认保留 24 小时，可配置。清理成功不能记为交付成功。云端自然过期需另行实测。
 2. 验证 [#12 断流续传与队列隔离](https://github.com/bioinfo-truth/fast-transfer/issues/12) 和 [#11 共享预算与准入](https://github.com/bioinfo-truth/fast-transfer/issues/11)。复用已确认分片，保留窗口计入额度，单个源站故障不阻塞其他可执行任务。
 3. 结合 [#4 磁盘预算与逐文件恢复](https://github.com/bioinfo-truth/fast-transfer/issues/4)、[#5 分片限制与完整性](https://github.com/bioinfo-truth/fast-transfer/issues/5) 和 [#13 可复现发布与回滚](https://github.com/bioinfo-truth/fast-transfer/issues/13) 做集成验收。分别记录离线测试、实际部署和端到端结果。
