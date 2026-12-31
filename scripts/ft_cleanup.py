@@ -20,6 +20,12 @@ PREFIX = "ft206-validation/dynamic-"
 PATTERN = re.compile(re.escape(PREFIX) + r"([a-f0-9]{32})-(0|[1-9][0-9]*)\.bin")
 
 
+def pause_retention():
+    hours = os.environ.get("FT_PAUSE_RETENTION_HOURS", "24")
+    require(re.fullmatch(r"[1-9][0-9]*", hours), "invalid-pause-retention")
+    return int(hours) * 3600
+
+
 class MeteredStore:
     """Debit the shared ledger before each inventory request under window.lock."""
 
@@ -55,7 +61,7 @@ def listing(s, b, prefix):
         ("list_multipart_uploads", "Uploads"),
     ]:
         page = getattr(s, op)(Bucket=b, Prefix=prefix)
-        require(not page.get("IsTruncated"), "inventory-truncated")
+        require(page.get("IsTruncated") is False, "inventory-incomplete")
         for item in page.get(field, []):
             key = item["Key"]
             if PATTERN.fullmatch(key) and key.startswith(prefix):
@@ -83,7 +89,7 @@ def reconcile(s, b, key, window, now, ttl):
         if uid != item["UploadId"]:
             # R2 can re-encode an upload ID. Verify the original handle on the exact key.
             reply = s.list_parts(**scope, UploadId=uid)
-            if reply.get("Key") != key or reply.get("IsTruncated"):
+            if reply.get("Key") != key or reply.get("IsTruncated") is not False:
                 return "unbound"
         s.abort_multipart_upload(**scope, UploadId=uid)
         action = "aborted"
@@ -100,6 +106,7 @@ def reconcile(s, b, key, window, now, ttl):
 
 
 def clean(base, n, keys, now, get):
+    retention = pause_retention()
     path = base / (n + ".json")
     with (base / (n + ".lock")).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -107,7 +114,8 @@ def clean(base, n, keys, now, get):
         d = json.loads(path.read_bytes()) if path.exists() else {}
         w = d.get("window")
         current = None
-        if w:
+        reconciled = d.get("event") == "relay-expired" and bool(d.get("expired_window"))
+        if w or reconciled:
             require(
                 d["route"] == "r2"
                 and d["n"] == n == identity(d["url"])
@@ -115,9 +123,10 @@ def clean(base, n, keys, now, get):
                 and d["pos"] >= 0,
                 "binding",
             )
+        if w:
             current = PREFIX + n + "-" + str(d["pos"]) + ".bin"
             keys.add(current)
-            if now - max(path.stat().st_mtime, d["history"][-1][1]) < DAY:
+            if now - max(path.stat().st_mtime, d["history"][-1][1]) < retention:
                 return
         ledger = base / "allowance.json"
         grant = json.loads(ledger.read_bytes()) if ledger.exists() else {}
@@ -131,13 +140,13 @@ def clean(base, n, keys, now, get):
                 bound and retained["nonce"] == bound["nonce"] and retained["offset"] == d["pos"],
                 "retained-binding",
             )
-        if release and not w and now - ledger.stat().st_mtime < DAY:
+        if release and not w and not reconciled and now - ledger.stat().st_mtime < DAY:
             return
         for key in sorted(keys):
             match = PATTERN.fullmatch(key)
             require(match and match[1] == n, "scope")
             active = key == current
-            ttl = DAY if active and w.get("upload") else 3 * DAY
+            ttl = retention if active and w.get("upload") else max(retention, 3 * DAY)
             result = reconcile(*get(), key, w if active else None, now, ttl)
             if result in ("young", "unbound"):
                 if result == "unbound":
@@ -181,6 +190,7 @@ def clean(base, n, keys, now, get):
 
 
 def sweep(base, connect, now, daily=False):
+    retention = pause_retention()
     cache = []
 
     def get():
@@ -196,16 +206,21 @@ def sweep(base, connect, now, daily=False):
             if (
                 re.fullmatch("[0-9a-f]{32}", p.stem)
                 and not p.is_symlink()
-                and now - p.stat().st_mtime >= DAY
+                and now - p.stat().st_mtime >= retention
             ):
                 record = json.loads(p.read_bytes())
                 if record.get("window") or record.get("expired_window"):
                     jobs[p.stem] = set()
         ledger = base / "allowance.json"
-        if ledger.exists() and now - ledger.stat().st_mtime >= DAY:
-            n = json.loads(ledger.read_bytes()).get("active")
-            if n and re.fullmatch("[0-9a-f]{32}", n):
-                jobs.setdefault(n, set())
+        if ledger.exists():
+            require(not ledger.is_symlink(), "unsafe-ledger")
+            grant = json.loads(ledger.read_bytes())
+            # The cleanup journal and the allowance are separate atomic writes.
+            # Revisit reserved jobs even when the preceding sweep just saved
+            # relay-expired. clean() still checks locks and any live window age.
+            for n in (grant.get("active"), *grant.get("retained", {})):
+                if n and re.fullmatch("[0-9a-f]{32}", n):
+                    jobs.setdefault(n, set())
         stamp = base / "inventory.timestamp"
         due = daily or not stamp.exists() or now - stamp.stat().st_mtime >= DAY
         if due:

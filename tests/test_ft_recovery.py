@@ -65,7 +65,7 @@ class Store:
         del self.uploads[Key]
 
     def list_multipart_uploads(self, **kw):
-        return dict(Uploads=[])
+        return dict(Uploads=[], IsTruncated=False)
 
 
 class Recovery(unittest.TestCase):
@@ -182,6 +182,7 @@ class Recovery(unittest.TestCase):
 
         def inventory(**kwargs):
             return dict(
+                IsTruncated=False,
                 Contents=[
                     dict(Key=k, Size=v["ContentLength"], ETag=v["ETag"], LastModified=modified)
                     for k, v in self.store.objects.items()

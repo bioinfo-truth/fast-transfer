@@ -121,7 +121,7 @@ def release_after_failure(d, log, budget, s, up, head, length, step):
         budget.spend(a=1)
         remains = s.list_multipart_uploads(Bucket=up["Bucket"], Prefix=up["Key"])
         require(
-            not remains.get("IsTruncated") and not remains.get("Uploads") and head() is None,
+            remains.get("IsTruncated") is False and not remains.get("Uploads") and head() is None,
             "cleanup-unknown",
         )
         d.pop("window")

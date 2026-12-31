@@ -1,4 +1,5 @@
 import unittest
+import os
 import tempfile
 import json
 import time
@@ -21,8 +22,8 @@ class Cleanup(unittest.TestCase):
         self.win = dict(nonce="a" * 32, upload="u", length=5)
         self.path = self.base / (self.n + ".json")
         self.now = time.time() + 90000
-        self.s.list_objects_v2.return_value = {"Contents": [self.row]}
-        self.s.list_multipart_uploads.return_value = {}
+        self.s.list_objects_v2.return_value = {"IsTruncated": False, "Contents": [self.row]}
+        self.s.list_multipart_uploads.return_value = {"IsTruncated": False}
         self.s.head_object.return_value = dict(
             Metadata={"session": "a" * 32}, ETag="tag", ContentLength=5
         )
@@ -40,6 +41,87 @@ class Cleanup(unittest.TestCase):
 
     def clean(self):
         gc.clean(self.base, self.n, set(), self.now, lambda: (self.s, "b"))
+
+    def test_incomplete_listing_never_releases_a_reservation(self):
+        ledger = self.base / "allowance.json"
+        gc.save(ledger, dict(jobs=[self.n], active=self.n))
+        self.s.list_objects_v2.return_value = {"IsTruncated": False}
+        for response in ({}, {"IsTruncated": True}, {"IsTruncated": None}):
+            with self.subTest(response=response):
+                self.s.list_multipart_uploads.return_value = response
+                with self.assertRaisesRegex(ValueError, "inventory"):
+                    self.clean()
+                self.assertIn("window", json.loads(self.path.read_bytes()))
+                self.assertEqual(json.loads(ledger.read_bytes())["active"], self.n)
+        self.s.abort_multipart_upload.assert_not_called()
+
+    def test_uncertain_parts_listing_cannot_authorize_an_abort(self):
+        self.s.list_objects_v2.return_value = {"IsTruncated": False}
+        row = dict(Key=self.key, Initiated=self.row["LastModified"], UploadId="listed")
+        self.s.list_multipart_uploads.return_value = {"IsTruncated": False, "Uploads": [row]}
+        for reply in ({"Key": self.key}, {"Key": self.key, "IsTruncated": True}):
+            self.s.list_parts.return_value = reply
+            self.clean()
+            self.s.abort_multipart_upload.assert_not_called()
+            self.assertIn("window", json.loads(self.path.read_bytes()))
+
+    def test_configured_pause_checks_local_and_remote_age(self):
+        with patch.dict(os.environ, FT_PAUSE_RETENTION_HOURS="48"):
+            self.clean()
+            self.s.list_objects_v2.assert_not_called()
+            self.now += gc.DAY
+            self.row["LastModified"] = datetime.fromtimestamp(self.now - gc.DAY, timezone.utc)
+            self.clean()
+            self.s.delete_object.assert_not_called()
+            self.now += gc.DAY + 1
+            self.s.list_objects_v2.side_effect = [
+                {"IsTruncated": False, "Contents": [self.row]},
+                {"IsTruncated": False},
+            ]
+            self.clean()
+            self.s.delete_object.assert_called_once()
+
+    def test_shorter_pause_reaches_sweep_before_daily_inventory(self):
+        (self.base / "inventory.timestamp").touch()
+        t = 1798682919
+        gc.save(
+            self.base / "allowance.json",
+            dict(
+                start=t,
+                end=t + 10800,
+                tier="STANDARD",
+                jobs=[self.n],
+                active=self.n,
+                a=10,
+                b=5,
+                peak=100,
+            ),
+        )
+        os.utime(self.base / "inventory.timestamp", (t, t))
+        self.row["LastModified"] = datetime.fromtimestamp(t, timezone.utc)
+        state = json.loads(self.path.read_bytes())
+        state["history"][-1][1] = t
+        gc.save(self.path, state)
+        os.utime(self.path, (t, t))
+        self.s.list_objects_v2.side_effect = [
+            {"IsTruncated": False, "Contents": [self.row]},
+            {"IsTruncated": False},
+        ]
+        with (
+            patch.dict(os.environ, FT_PAUSE_RETENTION_HOURS="2"),
+            patch.object(time, "time", return_value=t + 7202),
+        ):
+            gc.sweep(self.base, lambda: (self.s, "b"), t + 7202)
+        self.s.delete_object.assert_called_once()
+        self.assertEqual(json.loads(self.path.read_bytes())["event"], "relay-expired")
+
+    def test_invalid_pause_config_never_touches_storage(self):
+        connect = Mock()
+        for hours in ("", "0", "-1", "1.5", "abc"):
+            with patch.dict(os.environ, FT_PAUSE_RETENTION_HOURS=hours):
+                with self.assertRaisesRegex(ValueError, "invalid-pause-retention"):
+                    gc.sweep(self.base, connect, self.now, daily=True)
+        connect.assert_not_called()
 
     def test_other_session(self):
         self.s.head_object.return_value["Metadata"]["session"] = "b" * 32
@@ -66,7 +148,7 @@ class Cleanup(unittest.TestCase):
             self.clean()
         self.assertEqual(json.loads(ledger.read_bytes())["active"], self.n)
         self.assertIn("window", json.loads(self.path.read_bytes()))
-        self.s.list_objects_v2.return_value = {}
+        self.s.list_objects_v2.return_value = {"IsTruncated": False}
         self.clean()
         self.s.delete_object.assert_called_once_with(Bucket="b", Key=self.key, IfMatch="tag")
         self.assertIsNone(json.loads(ledger.read_bytes())["active"])
@@ -76,7 +158,7 @@ class Cleanup(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cleanup-unknown"):
             self.clean()
         self.assertIn("window", json.loads(self.path.read_bytes()))
-        self.s.list_objects_v2.return_value = {}
+        self.s.list_objects_v2.return_value = {"IsTruncated": False}
         self.clean()
         self.s.delete_object.assert_called_once_with(Bucket="b", Key=self.key, IfMatch="tag")
         self.assertIn("expired_window", json.loads(self.path.read_bytes()))
@@ -90,7 +172,10 @@ class Cleanup(unittest.TestCase):
             retained={self.n: dict(nonce=self.win["nonce"], offset=0, bytes=20)},
         )
         gc.save(ledger, grant)
-        self.s.list_objects_v2.side_effect = [{"Contents": [self.row]}, {}]
+        self.s.list_objects_v2.side_effect = [
+            {"IsTruncated": False, "Contents": [self.row]},
+            {"IsTruncated": False},
+        ]
 
         def save_checkpoint(path, data):
             if path == ledger:
@@ -106,6 +191,35 @@ class Cleanup(unittest.TestCase):
         self.assertEqual(json.loads(self.path.read_bytes())["event"], "relay-expired")
         self.s.delete_object.assert_called_once()
 
+    def test_lost_reservation_save_after_cleanup_does_not_block_next_job(self):
+        ledger = self.base / "allowance.json"
+        t = 1798682919
+        grant = dict(
+            start=t,
+            end=t + 3600,
+            tier="STANDARD",
+            peak=500000000,
+            a=30,
+            b=40,
+            active=self.n,
+            jobs=[self.n],
+        )
+        gc.save(ledger, grant)
+        state = json.loads(self.path.read_bytes())
+        state["event"] = "relay-expired"
+        state["expired_window"] = state.pop("window")
+        gc.save(self.path, state)
+        # The process died after saving verified absence but before releasing
+        # the slot. A fresh inventory debit must not restart the pause timer.
+        with patch.object(time, "time", return_value=t):
+            self.s.list_objects_v2.return_value = {"IsTruncated": False}
+            gc.sweep(self.base, lambda: (self.s, "b"), t + 1, daily=True)
+        after = json.loads(ledger.read_bytes())
+        self.assertIsNone(after["active"])
+        self.assertEqual(after["a"], 28)
+        self.assertEqual(json.loads(self.path.read_bytes()), state)
+        self.s.delete_object.assert_not_called()
+
     def test_active(self):
         with (self.base / (self.n + ".lock")).open("a") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
@@ -119,19 +233,21 @@ class Cleanup(unittest.TestCase):
         self.s.list_objects_v2.assert_not_called()
 
     def test_other_upload(self):
-        self.s.list_objects_v2.return_value = {}
+        self.s.list_objects_v2.return_value = {"IsTruncated": False}
         self.s.list_multipart_uploads.return_value = {
-            "Uploads": [dict(Key=self.key, Initiated=self.row["LastModified"], UploadId="other")]
+            "IsTruncated": False,
+            "Uploads": [dict(Key=self.key, Initiated=self.row["LastModified"], UploadId="other")],
         }
         self.clean()
         self.s.abort_multipart_upload.assert_not_called()
 
     def test_other_key(self):
         self.s.list_objects_v2.return_value = {
+            "IsTruncated": False,
             "Contents": [
                 dict(self.row, Key="orders/job-test/a"),
                 dict(self.row, Key=self.key + ".bak"),
-            ]
+            ],
         }
         self.assertFalse(gc.listing(self.s, "b", gc.PREFIX))
 
@@ -163,10 +279,13 @@ class Cleanup(unittest.TestCase):
         self.s.create_multipart_upload.assert_not_called()
 
     def test_different_upload_id_uses_original_bound_handle_and_charges_inventory(self):
-        self.s.list_objects_v2.return_value = {}
+        self.s.list_objects_v2.return_value = {"IsTruncated": False}
         upload = dict(Key=self.key, Initiated=self.row["LastModified"], UploadId="listed")
-        self.s.list_multipart_uploads.side_effect = [{"Uploads": [upload]}, {}]
-        self.s.list_parts.return_value = {"Key": self.key, "Parts": []}
+        self.s.list_multipart_uploads.side_effect = [
+            {"IsTruncated": False, "Uploads": [upload]},
+            {"IsTruncated": False},
+        ]
+        self.s.list_parts.return_value = {"Key": self.key, "Parts": [], "IsTruncated": False}
         ledger = self.base / "allowance.json"
         now = 1798682919
         row = dict(
@@ -196,9 +315,10 @@ class Cleanup(unittest.TestCase):
         self.assertEqual(json.loads(self.path.read_bytes())["event"], "relay-expired")
 
     def test_unowned_upload_is_never_aborted_based_on_age(self):
-        self.s.list_objects_v2.return_value = {}
+        self.s.list_objects_v2.return_value = {"IsTruncated": False}
         self.s.list_multipart_uploads.return_value = {
-            "Uploads": [dict(Key=self.key, Initiated=self.row["LastModified"], UploadId="listed")]
+            "IsTruncated": False,
+            "Uploads": [dict(Key=self.key, Initiated=self.row["LastModified"], UploadId="listed")],
         }
         result = gc.reconcile(self.s, "b", self.key, None, self.now + 4 * gc.DAY, 3 * gc.DAY)
         self.assertEqual(result, "unbound")
