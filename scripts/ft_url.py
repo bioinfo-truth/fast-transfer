@@ -64,16 +64,29 @@ def rpc(op, msg):
 
 def status(d):
     if not d.get("record"):
-        return dict(
+        result = dict(
             job=d["n"],
             state=d["event"],
             route=d.get("route"),
             verified_bytes=d.get("pos", 0),
             size=d.get("meta", {}).get("size"),
         )
+        if d["event"] == "abort-requested":
+            return dict(
+                result,
+                reason="cleanup-unknown",
+                failure="reconciliation-required",
+                recovery="reconcile-object-and-upload",
+            )
+        failure = d.get("failure") or d.get("retry")
+        if failure:
+            result.update(reason=failure["reason"], failure=failure["category"])
+            if not d.get("failure"):
+                result.update(next_retry=failure["at"], attempt=failure["attempt"])
+        return result
     r = d["record"]
     state = inspect_delivery(d["n"], r, "auto-" if d["route"] == "direct" else "r2-")
-    return dict(
+    result = dict(
         job=d["n"],
         route=d["route"],
         verification=r["verification"],
@@ -82,11 +95,18 @@ def status(d):
         delivery=state,
         state=d["event"] if state["state"] == "verified" else state["state"],
     )
+    for key in ("md5", "gzip_verified"):
+        if key in r:
+            result[key] = r[key]
+    return result
 
 
-def transfer(url, expected, mode, *, cut=False):
+def transfer(url, expected, mode, *, cut=False, publisher_md5=None):
     n = identity(url)
     require(not expected or re.fullmatch("[0-9a-f]{64}", expected), "hash")
+    if publisher_md5 is not None:
+        require(re.fullmatch("[0-9a-fA-F]{32}", publisher_md5), "invalid-md5")
+        publisher_md5 = publisher_md5.lower()
     path = A / (n + ".json")
     if mode == "budget":
         from ft_dynamic import reservation_status
@@ -118,6 +138,13 @@ def transfer(url, expected, mode, *, cut=False):
             d["history"].append([event, time.time()])
             save(path, d)
 
+        if publisher_md5 is not None:
+            require(
+                d.get("publisher_md5", publisher_md5) == publisher_md5
+                and (not d.get("record") or d["record"].get("md5") == publisher_md5),
+                "checksum-conflict",
+            )
+            d["publisher_md5"] = publisher_md5
         if d["event"] == "complete":
             return status(d)
         require(mode in ("owner", "auto", "relay"), "direct-disabled")
@@ -138,12 +165,13 @@ def transfer(url, expected, mode, *, cut=False):
         from ft_dynamic import Budget, run
 
         if d["event"] != "received":
+            if d.get("failure"):
+                raise InputProblem(d["failure"]["reason"])
             Budget(n, mode == "owner")
             from ft206_relay import client, ClientError
 
             from ft_recovery import failure_class
 
-            d.pop("failure", None)
             try:
                 run(d, log, rpc, client, ClientError, cut, mode == "owner")
             except InputProblem as exc:
@@ -170,13 +198,15 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("url")
     p.add_argument("--sha256")
+    p.add_argument("--md5", help="expected publisher MD5 for the transferred file")
     g = p.add_mutually_exclusive_group()
     g.add_argument("--budget", action="store_true")
     g.add_argument("--status", action="store_true")
     g.add_argument("--via-r2", action="store_true")
     a = p.parse_args()
     try:
-        out = transfer(a.url, a.sha256, "budget" if a.budget else "status" if a.status else "relay")
+        mode = "budget" if a.budget else "status" if a.status else "relay"
+        out = transfer(a.url, a.sha256, mode, publisher_md5=a.md5)
         print(json.dumps(out))
         if a.budget:
             sys.exit(0 if out["allowed"] else 3)

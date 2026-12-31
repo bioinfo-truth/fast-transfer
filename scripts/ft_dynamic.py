@@ -12,6 +12,8 @@ from ft_public_worker import require, save, InputProblem
 from ft_recovery import (
     TRANSIENT,
     SEND_TRANSIENT,
+    SOURCE_HOLD,
+    failure_class,
     check_retry,
     part_inventory,
     prefix_length,
@@ -131,6 +133,7 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False):
         check_retry(d)
         proof = os.environ.get("FT_RESUME_PREFIX_PROOF")
         previous = d.get("window", {})
+        require(d.get("event") != "abort-requested", "cleanup-unknown")
         if d.get("event") == "parts-requested" and "inflight" not in previous:
             require(proof, "part-outcome-unknown")
         if proof:
@@ -282,10 +285,19 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False):
                             d, log, budget, s, up, head, original_length, spec["step"]
                         )
 
+                    def hold_source(reason):
+                        d.pop("retry", None)
+                        d["failure"] = dict(reason=reason, category=failure_class(reason))
+                        log("source-blocked")
+                        defer()
+
                     if seen or d.get("retry") or "inflight" in w:
                         try:
                             validate_resume(d, ask, seen)
                         except InputProblem as exc:
+                            if exc.code in SOURCE_HOLD and not w.get("inflight"):
+                                hold_source(exc.code)
+                                raise
                             if exc.code not in TRANSIENT:
                                 raise
                             source_retry(d, log, exc.code, exhausted=defer)
@@ -325,6 +337,10 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False):
                             parts=parts,
                         )
                     except InputProblem as exc:
+                        if exc.code in SOURCE_HOLD:
+                            w.pop("inflight")
+                            hold_source(exc.code)
+                            raise
                         if exc.code not in SEND_TRANSIENT:
                             raise
                         w.pop("inflight")
@@ -407,7 +423,11 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False):
                 raise SystemExit(72)
         # The last object is already confirmed absent. Lost final delivery
         # responses must not keep a storage reservation occupied.
-        rec = ask("finish", pos=d["pos"], meta=meta)
+        rec = ask("finish", pos=d["pos"], meta=meta, publisher_md5=d.get("publisher_md5"))
+        if d.get("publisher_md5"):
+            require(rec.get("md5") == d["publisher_md5"], "publisher-md5")
+        if url.lower().endswith(".gz"):
+            require(rec.get("gzip_verified") is True, "gzip-integrity")
         require(
             rec["url"] == url
             and rec["size"] == d["pos"]
@@ -443,6 +463,8 @@ def reservation_status(n, owner=False):
             d = json.loads(record.read_bytes())
             require(d["n"] == n, "binding")
             require(d.get("route") in (None, "r2"), "legacy-direct-paused")
+            if d.get("event") == "abort-requested":
+                raise InputProblem("cleanup-unknown")
             if d.get("failure"):
                 result["failure"] = d["failure"]["category"]
                 raise InputProblem(d["failure"]["reason"])
@@ -452,6 +474,12 @@ def reservation_status(n, owner=False):
         result.update(allowed=True, reason="ok")
     except InputProblem as exc:
         result["reason"] = exc.code
+        if exc.code == "reservation-busy":
+            result["recovery"] = "wait-for-slot-or-reconcile-active-window"
+        elif exc.code in ("cleanup-unknown", "part-outcome-unknown", "completion-unknown"):
+            result["recovery"] = "reconcile-object-and-upload"
+        elif exc.code == "retry-pending":
+            result["recovery"] = "wait-for-retry"
     except (OSError, TypeError, ValueError, KeyError, OverflowError):
         result = dict(allowed=False, reason="invalid-allocation")
     return result

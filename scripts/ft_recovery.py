@@ -21,6 +21,19 @@ TRANSIENT = frozenset(
     }
 )
 SEND_TRANSIENT = frozenset({"short-source", "source-connection", "ConnectionRefusedError"})
+# Only definitive read-side rejections qualify. Ambiguous writes and
+# conflicting storage inventories must stay fenced for reconciliation.
+SOURCE_HOLD = frozenset(
+    {
+        "source_access_denied",
+        "source-access-denied",
+        "source_changed",
+        "source-changed",
+        "wrong-range",
+        "wrong-length",
+        "source-validator-required",
+    }
+)
 DELAYS = (2, 4)
 COOLDOWN = 300
 
@@ -39,6 +52,12 @@ def failure_class(reason):
         "hash-mismatch",
         "manifest-length",
         "wrong-range",
+        "wrong-length",
+        "source-validator-required",
+        "window-hash",
+        "transport-hash",
+        "publisher-md5",
+        "gzip-integrity",
     ):
         return "integrity"
     return "reconciliation-required"
@@ -102,6 +121,7 @@ def validate_resume(d, ask, seen):
 
 def release_after_failure(d, log, budget, s, up, head, length, step):
     """The source worker has returned a definite failure, with no PUT pending."""
+    event = "source-blocked" if d.get("failure") else "source-backoff"
     seen = part_inventory(s, budget, up, length, step)
     w = d["window"]
     require(all(seen.get(int(i)) == tag for i, tag in w.get("seen", {}).items()), "part-changed")
@@ -109,7 +129,7 @@ def release_after_failure(d, log, budget, s, up, head, length, step):
         # Keep the original MPU. Charge the entire window, not only visible
         # parts, until its owner reclaims it or cleanup confirms absence.
         w["seen"] = {str(i): tag for i, tag in seen.items()}
-        log("source-backoff")
+        log(event)
         budget.d.setdefault("gross_peak", budget.d["peak"])
         budget.d["peak"] -= length
         budget.d.setdefault("retained", {})[d["n"]] = dict(
@@ -117,15 +137,25 @@ def release_after_failure(d, log, budget, s, up, head, length, step):
         )
     else:
         budget.check(1, 1)
-        s.abort_multipart_upload(**up)
-        budget.spend(a=1)
-        remains = s.list_multipart_uploads(Bucket=up["Bucket"], Prefix=up["Key"])
-        require(
-            remains.get("IsTruncated") is False and not remains.get("Uploads") and head() is None,
-            "cleanup-unknown",
-        )
+        # A lost abort receipt is a storage problem. Never let the earlier
+        # source retry timer turn this into a new send or a second abort.
+        log("abort-requested")
+        try:
+            s.abort_multipart_upload(**up)
+            budget.spend(a=1)
+            remains = s.list_multipart_uploads(Bucket=up["Bucket"], Prefix=up["Key"])
+            require(
+                remains.get("IsTruncated") is False
+                and not remains.get("Uploads")
+                and head() is None,
+                "cleanup-unknown",
+            )
+        except InputProblem:
+            raise
+        except Exception as exc:
+            raise InputProblem("cleanup-unknown") from exc
         d.pop("window")
-        log("source-backoff")
+        log(event)
     budget.d["active"] = None
     budget.spend()
 
