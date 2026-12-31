@@ -7,8 +7,8 @@ import hashlib
 import time
 
 from .delivery import load_private
-from .task import encoded, fail, read_json, MAX_RECEIPT
-from .task_upload import TaskProtocol, UploadContext, UploadHistory, METADATA_CAP
+from .task import fail, read_json
+from .task_upload import TaskProtocol, UploadContext, UploadHistory, METADATA_CAP, save_verification
 from .space import BackendNeeds, SpaceGuard
 from .upload_stage import TransferControl, TransferLimits, open_regular, source_identity, file_stamp
 
@@ -49,6 +49,8 @@ def inspect_commit(task, factory, account_sha256, proof_path, *, approved_task_s
                 fail('source_changed')
             history = UploadHistory(db, row, spec, account_sha256, target, identity, blocks,
                                     settings['part_bytes'], unknown=('commit', -1))
+            if proof['fs_id'] == history.directory_id:
+                fail('task_upload_state_invalid')
             limits=TransferLimits(settings['part_bytes'],settings['max_file_bytes'],1024)
             try:
                 protocol=factory(target,identity,limits,settings['app_name'])
@@ -80,8 +82,7 @@ def inspect_commit(task, factory, account_sha256, proof_path, *, approved_task_s
         # A crash after saving commit confirmation can only cause another readback;
         # run_next already skips confirmed commits and never resends them.
         task.finish_operation(index,'commit',unknown['intent_sha256'],receipt,_db=db)
-        with db:
-            db.execute('INSERT OR REPLACE INTO verifications VALUES(?,?,?,?)',(index,protocol.kind,encoded(verified,MAX_RECEIPT),int(time.time())))
-            db.execute('UPDATE files SET phase=?,reason=NULL WHERE idx=?',('cloud_verified' if protocol.kind=='official-api' else 'test_cloud_verified',index))
+        save_verification(task, db, index, spec, account_sha256, protocol.kind, verified,
+                          blocks, settings['part_bytes'])
         return {'status':'unknown_commit_verified','cloud_verified':protocol.kind=='official-api',
                 'backend':protocol.kind,'index':index,'remote_mutations':False,'delivered':False}

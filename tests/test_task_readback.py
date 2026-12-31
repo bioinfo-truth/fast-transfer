@@ -106,6 +106,12 @@ class ReadbackTests(unittest.TestCase):
         self.assertEqual(self.run_upload()["status"], "test_cloud_verified")
         self.assertEqual(self.count("part:0"), 0)
         self.assertEqual(self.count("part:1"), 1)
+        from fast_transfer.workflow import digest
+        with self.task.locked() as db:
+            session = json.loads(db.execute(
+                "SELECT receipt FROM operations WHERE operation='precreate'").fetchone()[0])
+            verified = json.loads(db.execute("SELECT receipt FROM verifications").fetchone()[0])
+            self.assertEqual(verified["session_sha256"], digest(session))
 
     def assert_invalid_without_backend(self, **options):
         old = list(self.cloud.events)

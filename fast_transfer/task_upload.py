@@ -7,7 +7,6 @@ Synthetic backend observations stay visibly separate from live verification.
 import argparse
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import signal
@@ -17,8 +16,8 @@ import time
 import urllib.parse
 
 from .approved_sample import access_token_first_field
-from .baidu_http import PinnedBaiduHTTPClient, RuntimeGrant, HTTPRequest, fail
-from .baidu_protocol import BaiduProtocol, UploadSession, FILE, METAS
+from .baidu_http import PinnedBaiduHTTPClient, RuntimeGrant, fail
+from .baidu_protocol import BaiduProtocol, UploadSession
 from .isolated_candidate import IsolatedBaiduCandidate
 from .intake import InputProblem
 from .sdk_codec import SDKRequestEncoder
@@ -240,7 +239,9 @@ class UploadHistory:
                     fail('task_upload_state_invalid')
                 self.commit = receipt
 
-        if (pending != unknown or bool(seen) != (row['phase'] == 'uploading')
+        finalized = row['phase'] in ('cloud_verified', 'cleaned')
+        if (pending != unknown or bool(seen) != (row['phase'] == 'uploading' or finalized)
+                or (finalized and (self.commit is None or pending is not None))
                 or (self.directory_id is None and (index or seen))
                 or (self.session is None and seen.intersection({'part', 'commit'}))):
             fail('task_upload_state_invalid')
@@ -263,6 +264,20 @@ class UploadHistory:
                 'target': self.directory if directory else self.target,
                 'operation': operation, 'part': part,
                 'part_md5': self.blocks[part] if part >= 0 else None}
+
+
+def save_verification(task, db, index, spec, account, kind, verified, blocks, part_bytes):
+    """Bind the readback to the durable commit and full precreate list under lock."""
+    history = UploadHistory(db, task.file_row(db, index), spec, account, verified['path'],
+                            verified, blocks, part_bytes)
+    if history.commit is None or history.commit['fs_id'] != verified['fs_id']:
+        fail('task_upload_state_invalid')
+    private = dict(verified, session_sha256=digest(history.session))
+    with db:
+        db.execute('INSERT OR REPLACE INTO verifications VALUES(?,?,?,?)',
+                   (index, kind, encoded(private, MAX_RECEIPT), int(time.time())))
+        db.execute('UPDATE files SET phase=?,reason=NULL WHERE idx=?',
+                   ('cloud_verified' if kind == 'official-api' else 'test_cloud_verified', index))
 
 
 def run_next(task, factory, account_sha256, *, timeout=600, checkpoint_hook=None, approved_task_spec_sha256=None,
@@ -425,6 +440,8 @@ def run_next(task, factory, account_sha256, *, timeout=600, checkpoint_hook=None
                 protocol.verify_directory();fingerprint=begin('commit')
                 protocol.commit_new(session)
                 fs_id,size=protocol.objects[target]
+                if fs_id == protocol.directory_id:
+                    fail('task_upload_state_invalid')
                 finish('commit',fingerprint,{'fs_id':fs_id,'path':target,'size':size})
             else:
                 protocol.objects[target]=(committed['fs_id'],committed['size'])
@@ -456,11 +473,8 @@ def run_next(task, factory, account_sha256, *, timeout=600, checkpoint_hook=None
                     'automatic_retry':False,'stop_confirmed':protocol is None or stop_confirmed}
         if not stop_confirmed or verified is None:fail('adapter_stop_unconfirmed')
         context.metadata_write()
-        with db:
-            db.execute('INSERT OR REPLACE INTO verifications VALUES(?,?,?,?)',
-                       (index,protocol.kind,encoded(verified,MAX_RECEIPT),int(time.time())))
-            db.execute('UPDATE files SET phase=?,reason=NULL WHERE idx=?',
-                       ('cloud_verified' if protocol.kind=='official-api' else 'test_cloud_verified',index))
+        save_verification(task, db, index, spec, account_sha256, protocol.kind, verified,
+                          blocks, settings['part_bytes'])
         return {'status':'cloud_verified' if protocol.kind=='official-api' else 'test_cloud_verified',
                 'index':index,'bytes':verified['bytes'],'backend':protocol.kind,
                 'cloud_verified':protocol.kind=='official-api','stop_confirmed':True,

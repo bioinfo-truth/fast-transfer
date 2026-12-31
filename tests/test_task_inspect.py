@@ -42,6 +42,12 @@ class InspectionTests(unittest.TestCase):
         self.assertEqual(self.task.view()['unknown_operations'],0)
         self.assertEqual(self.task.view()['files'][0]['phase'],'test_cloud_verified')
         self.assertEqual(self.run_upload()['status'],'no_pending_upload');self.assertEqual(self.count('commit'),1)
+        from fast_transfer.workflow import digest
+        with self.task.locked() as db:
+            session = json.loads(db.execute(
+                "SELECT receipt FROM operations WHERE operation='precreate'").fetchone()[0])
+            verified = json.loads(db.execute("SELECT receipt FROM verifications").fetchone()[0])
+            self.assertEqual(verified["session_sha256"], digest(session))
 
     def test_corrupt_object_remains_unknown_and_can_be_reinspected(self):
         self.cloud.corrupt_readback=True
@@ -57,7 +63,7 @@ class InspectionTests(unittest.TestCase):
         self.assertEqual(self.factory_calls,calls)
 
     def test_wrong_object_id_or_metadata_never_resolves(self):
-        self.proof['fs_id']=next(fid for fid,row in self.cloud.rows.items() if row['isdir']);self.save()
+        self.cloud.rows[self.proof['fs_id']]['isdir'] = 1
         with self.assertRaises(StageFailure):self.inspect()
         self.assertEqual(self.task.view()['unknown_operations'],1)
 
@@ -108,3 +114,12 @@ class InspectionTests(unittest.TestCase):
             self.inspect()
         self.assertEqual(self.factory_calls, before)
         self.assertEqual(self.task.view()['unknown_operations'], 1)
+
+    def test_directory_id_cannot_resolve_an_unknown_commit(self):
+        calls = self.factory_calls
+        self.proof["fs_id"] = self.cloud.by_path[self.proof["path"].rsplit("/", 1)[0]]
+        self.save()
+        with self.assertRaisesRegex(InputProblem, "task_upload_state_invalid"):
+            self.inspect()
+        self.assertEqual(calls, self.factory_calls)
+        self.assertEqual(self.task.view()["unknown_operations"], 1)

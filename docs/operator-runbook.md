@@ -112,6 +112,21 @@ ft_run task_handoff --tasks-dir "$ft_tasks" "$ft_job" --output /PRIVATE/new-hand
 
 导出文件必须不存在。仅经私有渠道传交接JSON及其SHA256到国内，不传认证文件或uploadid。国内在已审核仓库运行delivery check，校验发送方可信摘要和账号，再按清单逐文件用既有原生登录执行meta，核对path/fs_id/大小。MD5必须如实记录：v1要求与内容摘要一致；v2的native_md5与handoff完整回读内容摘要分开，见[私有交付](private-delivery.md)，不得把差异写成匹配。
 
+### 清理和交付前复核上传回执
+
+M1 候选版本在当前服务器用合成任务复现了五个缺口。回读对象编号与合并回执冲突时，旧版仍允许删除本地文件。分片回执缺失或账户变化时仍可导出交付清单。合并回执缺失时仍可关联领取确认。关联后若预创建记录丢失，重新打开任务仍会显示已交付。
+
+- 保存完整回读结果时，重新核对任务、账户、目录、预创建会话、各个必传分片和合并对象。普通上传和未知合并的只读核查均使用这条路径。目录编号不能作为文件编号。新回读记录在私有数据库内保存预创建会话摘要 `session_sha256`，覆盖完整分片清单和服务端要求上传的片号。交付清单不含会话或该摘要。
+- `task_cleanup`、`task_handoff` 和 `task_delivery` 在任务锁内再次核对这些记录。仅要求必传片有上传回执。清理本地载荷前，重新读取文件并核对长度、MD5、SHA-256 和所有分片的 MD5，包括网盘已跳过的分片。旧版没有会话摘要时仍核对留存的记录。若旧载荷已经清理，无法由整文件摘要恢复各个跳过分片的原始摘要。
+- 出现 `handoff_upload_mismatch`、`handoff_verification_mismatch` 或 `task_verification_mismatch` 时保留数据库和本地文件。核对原任务与备份，禁止补造分片回执或修改对象编号。状态查询会复核最新一条已确认领取记录的摘要、人工观察和原任务，冲突时显示 `manual_review` 和 `delivered=false`，不改写历史记录。旧版仅持久化规范化 JSON，若当年导入的原文件有额外排版且摘要无法重现，需保留原文件供人工核对。
+- 这些检查验证本地记录之间的一致性，不能证明远端对象至今仍在，也不能防止所有本地记录同时被改写。领取依据仍是人工观察。
+
+以下命令仅使用临时任务、合成记录和模拟接口。1024 片边界用合成元数据检查，真正读写本地载荷的双片测试包含一个单字节尾片。
+
+```sh
+env -i PATH=/usr/bin:/bin /usr/bin/python3 -ISB tests/support/run_workflow_isolated.py test_task_cleanup test_task_handoff test_delivery test_task_delivery
+```
+
 ## 7. 一次分享、本人领取与回填
 
 核对所有文件后，对这个任务目录只运行一次`BaiduPCS-Go share set --period=1 EXACT_NEW_TASK_DIRECTORY`，省略自选密码，客户端随机生成4位码。命令意图和原始结果保存在本人的私有目录；链接/提取码不进入公开仓库。share失败与传输分开恢复，不重传已确认文件。

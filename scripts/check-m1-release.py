@@ -141,6 +141,10 @@ def package(root, output, revision, name, *options):
 SDK_LICENSE_SHA256 = "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
 TASK_SUITES = (
     "test_task_readback",
+    "test_task_cleanup",
+    "test_task_handoff",
+    "test_delivery",
+    "test_task_delivery",
     "test_task_upload",
     "test_task_upload_process",
     "test_task_retry",
@@ -243,6 +247,7 @@ def task_package(root, output, revision, sdk_license, sdk):
     for name in (
         ISOLATED,
         "tests/support/task_upload_process_worker.py",
+        "tests/support/task_verification.py",
         "examples/ncbi-ecoli/manifest.json",
         *(f"tests/{module}.py" for module in TASK_SUITES),
     ):

@@ -8,7 +8,7 @@ import time
 
 from .intake import InputProblem
 from .task import Task, encoded, fail, private_directory, read_json
-from .task_handoff import verified_receipt
+from .task_handoff import verified_upload
 from .upload_stage import StageFailure, file_stamp, source_identity
 
 
@@ -25,7 +25,7 @@ def cleanup_file(task, index, *, checkpoint_hook=None):
         if not {'upload_context','verifications'}<=tables:fail('cleanup_real_verification_required')
         binding=db.execute('SELECT kind FROM upload_context WHERE id=1').fetchone()
         if binding is None or binding['kind']!='official-api':fail('cleanup_real_verification_required')
-        receipt=verified_receipt(task,db,manifest,settings,row)
+        receipt,blocks=verified_upload(task,db,manifest,settings,row)
         private_directory(task.root/'files');folder=private_directory(task.file_root(index))
         name=manifest['files'][index]['name']
         directory=os.open(folder,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
@@ -49,8 +49,8 @@ def cleanup_file(task, index, *, checkpoint_hook=None):
                         or current.st_uid!=os.geteuid()):fail('cleanup_unsafe_payload')
                 fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=directory)
                 with os.fdopen(fd,'rb') as source:
-                    identity,_,stamp=source_identity(source,lambda:None,settings['part_bytes'],receipt['bytes'])
-                    if any(identity[k]!=receipt[k] for k in ('bytes','md5','sha256')):
+                    identity,local_blocks,stamp=source_identity(source,lambda:None,settings['part_bytes'],receipt['bytes'])
+                    if blocks!=local_blocks or any(identity[k]!=receipt[k] for k in ('bytes','md5','sha256')):
                         fail('cleanup_source_changed')
                     if record is not None and read_json(record['stamp'])!=list(stamp):
                         fail('cleanup_source_changed')

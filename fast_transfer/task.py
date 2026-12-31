@@ -298,24 +298,47 @@ class Task:
             manifest, settings, rows = self.context(db)
             unknown = db.execute("SELECT COUNT(*) FROM operations WHERE outcome='unknown'").fetchone()[0]
             backend = None
-            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='upload_context'").fetchone():
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if 'upload_context' in tables:
                 row = db.execute('SELECT kind FROM upload_context WHERE id=1').fetchone()
                 if row is not None:
                     if row['kind'] not in ('official-api','test-fixture'):fail('task_record_invalid')
                     backend = row['kind']
             delivered = False
-            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deliveries'").fetchone():
-                delivered = db.execute("SELECT 1 FROM deliveries WHERE status='confirmed'").fetchone() is not None
+            delivery_conflict = False
+            invalid = set()
+            if 'deliveries' in tables:
+                from .task_delivery import confirmed_delivery
+                try:
+                    delivered = confirmed_delivery(self, db)
+                except InputProblem:
+                    delivery_conflict = True
+            if not delivered:
+                for row in rows:
+                    if row['phase'] not in ('cloud_verified', 'cleaned'):
+                        continue
+                    from .task_handoff import verified_receipt
+                    try:
+                        if not {'upload_context', 'verifications'} <= tables:
+                            fail('task_record_invalid')
+                        verified_receipt(self, db, manifest, settings, row)
+                    except InputProblem:
+                        invalid.add(row['idx'])
+            recovery = self._recovery(db, rows, settings, backend, delivered)
+            if invalid or delivery_conflict:
+                recovery.update(action='manual_review', reason='task_verification_mismatch')
             return {'job_id': self.job_id, 'manifest_sha256': digest(manifest),
                     'task_spec_sha256': self.spec_digest(manifest,settings),
                     'files': [{'index': r['idx'], 'name': manifest['files'][r['idx']]['name'],
-                               'size': manifest['files'][r['idx']]['size'], 'phase': r['phase'],
-                               'reason':safe_reason(r['reason']) if r['reason'] is not None else None}
+                               'size': manifest['files'][r['idx']]['size'],
+                               'phase': 'manual_review' if r['idx'] in invalid else r['phase'],
+                               'reason': 'task_verification_mismatch' if r['idx'] in invalid else
+                                         safe_reason(r['reason']) if r['reason'] is not None else None}
                               for r in rows], 'unknown_operations': unknown,
                     'cloud_backend_connected': backend == 'official-api', 'upload_backend': backend, 'delivered': delivered,
                     'delivery_evidence': 'operator-attestation' if delivered else None,
                     'source_admission': settings['source_admission'],
-                    'recovery':self._recovery(db,rows,settings,backend,delivered)}
+                    'recovery':recovery}
 
     def file_root(self, index):
         return self.root/'files'/str(index)
