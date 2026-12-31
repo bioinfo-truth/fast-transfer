@@ -175,6 +175,7 @@ class Cleanup(unittest.TestCase):
         self.s.list_objects_v2.side_effect = [
             {"IsTruncated": False, "Contents": [self.row]},
             {"IsTruncated": False},
+            {"IsTruncated": False},  # New absence check after the interrupted release.
         ]
 
         def save_checkpoint(path, data):
@@ -188,6 +189,8 @@ class Cleanup(unittest.TestCase):
         self.assertEqual(json.loads(ledger.read_bytes()), grant)
         self.clean()
         self.assertEqual(json.loads(ledger.read_bytes())["peak"], 100)
+        self.assertEqual(self.s.list_objects_v2.call_count, 3)
+        self.assertEqual(self.s.list_multipart_uploads.call_count, 3)
         self.assertEqual(json.loads(self.path.read_bytes())["event"], "relay-expired")
         self.s.delete_object.assert_called_once()
 

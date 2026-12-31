@@ -15,7 +15,7 @@ sys.path[:0] = [
 ]
 from ft_public_worker import save, identity, require, InputProblem
 from ft_account import authorized
-from ft_recovery import checked_parts, creation_interval, check_parked_parts
+from ft_recovery import checked_parts, creation_interval, check_parked_parts, last_checkpoint
 from ft_dynamic import B, check_window_object, require_period
 
 DAY = 86400
@@ -57,18 +57,59 @@ class MeteredStore:
         return call
 
 
-def listing(s, b, prefix):
-    out = {}
-    for op, field in [
-        ("list_objects_v2", "Contents"),
-        ("list_multipart_uploads", "Uploads"),
-    ]:
-        page = getattr(s, op)(Bucket=b, Prefix=prefix)
+def inventory_rows(s, bucket, prefix, *, uploads):
+    """Follow the two S3 cursors separately, charging each call through MeteredStore."""
+    method = s.list_multipart_uploads if uploads else s.list_objects_v2
+    field = "Uploads" if uploads else "Contents"
+    markers = ("KeyMarker", "UploadIdMarker") if uploads else ("ContinuationToken",)
+    cursor = {}
+    seen = set()
+    while True:
+        page = method(Bucket=bucket, Prefix=prefix, **cursor)
+        rows = page.get(field, [])
         require(
-            page.get("IsTruncated") is False and type(page.get(field, [])) is list,
+            type(page.get("IsTruncated")) is bool
+            and type(rows) is list
+            and page.get("Prefix", prefix) == prefix
+            and page.get("Bucket" if uploads else "Name", bucket) == bucket
+            and page.get("CommonPrefixes", []) == []
+            and all(page.get(k, v) == v for k, v in cursor.items()),
             "inventory-truncated",
         )
-        for item in page.get(field, []):
+        if not uploads and "KeyCount" in page:
+            require(
+                type(page["KeyCount"]) is int and page["KeyCount"] == len(rows), "inventory-count"
+            )
+        for item in rows:
+            require(
+                isinstance(item, dict)
+                and type(item.get("Key")) is str
+                and (prefix == PREFIX or item["Key"].startswith(prefix))
+                and ("UploadId" in item) == uploads
+                and (not uploads or (type(item["UploadId"]) is str and item["UploadId"])),
+                "inventory-shape",
+            )
+            yield item
+        following = tuple(page.get("Next" + marker) for marker in markers)
+        if not page["IsTruncated"]:
+            require(all(value in (None, "") for value in following), "inventory-truncated")
+            return
+        require(
+            all(type(value) is str and value for value in following)
+            and (not uploads or following[0].startswith(prefix))
+            and following not in seen,
+            "inventory-truncated",
+        )
+        seen.add(following)
+        cursor = dict(zip(markers, following))
+
+
+def listing(s, b, prefix):
+    # Return nothing until both inventories are complete. An item on a later
+    # page may be a second generation of the very same key.
+    out = {}
+    for uploads in (False, True):
+        for item in inventory_rows(s, b, prefix, uploads=uploads):
             key = item["Key"]
             if PATTERN.fullmatch(key) and key.startswith(prefix):
                 out.setdefault(key, []).append(item)
@@ -187,17 +228,22 @@ def reconcile(s, b, key, window, now, ttl, *, journal=None, parked=False):
     return action
 
 
-def clean(base, n, keys, now, get):
+def clean(base, n, keys, now, get, *, inventory_complete=False, reserved=None):
     retention = pause_retention()
     path = base / (n + ".json")
     with (base / (n + ".lock")).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        require(not path.is_symlink(), "unsafe")
+        require(not path.is_symlink() and (not path.exists() or path.is_file()), "unsafe")
         d = json.loads(path.read_bytes()) if path.exists() else {}
         w = d.get("window")
+        if not w and not keys and reserved is not None and n not in reserved:
+            return
         current = None
         reconciled = d.get("event") == "relay-expired" and bool(d.get("expired_window"))
-        if w or reconciled:
+        ledger = base / "allowance.json"
+        grant = json.loads(ledger.read_bytes()) if ledger.exists() else {}
+        release = grant.get("active") == n
+        if w or reconciled or release:
             require(
                 d["route"] == "r2"
                 and d["n"] == n == identity(d["url"])
@@ -210,19 +256,16 @@ def clean(base, n, keys, now, get):
             keys.add(current)
             if now - max(path.stat().st_mtime, d["history"][-1][1]) < retention:
                 return
-        ledger = base / "allowance.json"
-        grant = json.loads(ledger.read_bytes()) if ledger.exists() else {}
-        if grant and (w or grant.get("active") == n or n in grant.get("retained", {})):
+        if grant and (w or release or n in grant.get("retained", {})):
             require(not ledger.is_symlink() and n in grant["jobs"], "not-reserved")
             if "account" in grant:
                 authorized(grant, n, d.get("approval"))
                 require(
                     d.get("meta", {}).get("size") == grant["scope"]["sizes"][n], "manifest-length"
                 )
-        release = grant.get("active") == n
         retained = grant.get("retained", {}).get(n)
         if retained:
-            bound = w or d.get("expired_window")
+            bound = w or (reconciled and d["expired_window"])
             require(
                 bound
                 and retained["nonce"] == bound["nonce"]
@@ -236,8 +279,30 @@ def clean(base, n, keys, now, get):
                 ),
                 "retained-binding",
             )
-        if release and not w and not reconciled and now - ledger.stat().st_mtime < DAY:
-            return
+        if reconciled and (release or retained) and not inventory_complete:
+            # The previous process may have died after saving absence but
+            # before releasing the ledger. A late object is never ours to
+            # delete based on the old journal. Only fresh absence can release.
+            keys.add(PREFIX + n + "-" + str(d["pos"]) + ".bin")
+        if release and not w and not reconciled:
+            # Only this order's journal can establish its inactivity. Every
+            # inventory debit and unrelated approval rewrites the shared ledger.
+            event, at = d["history"][-1]
+            require(event == d.get("event"), "missing-checkpoint")
+            if now - max(path.stat().st_mtime, at) < retention:
+                return
+            if event == "window-closed":
+                offset = last_checkpoint(d)["start"]
+            else:
+                require(
+                    event in ("source-backoff", "source-blocked")
+                    and len(d["history"]) >= 2
+                    and d["history"][-2][0] == "abort-requested",
+                    "missing-checkpoint",
+                )
+                offset = d["pos"]
+            if not inventory_complete:
+                keys.add(PREFIX + n + "-" + str(offset) + ".bin")
         for key in sorted(keys):
             match = PATTERN.fullmatch(key)
             require(match and match[1] == n, "scope")
@@ -306,15 +371,16 @@ def sweep(base, connect, now, daily=False):
     with (base / "window.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         jobs = {}
+        reserved = set()
         for p in base.glob("????????????????????????????????.json"):
             if (
                 re.fullmatch("[0-9a-f]{32}", p.stem)
                 and not p.is_symlink()
                 and now - p.stat().st_mtime >= retention
             ):
-                record = json.loads(p.read_bytes())
-                if record.get("window") or record.get("expired_window"):
-                    jobs[p.stem] = set()
+                # Parse only inside the individual job lock in clean(). Neither
+                # a concurrent update nor a damaged file can stop the batch.
+                jobs[p.stem] = set()
         ledger = base / "allowance.json"
         if ledger.exists():
             require(not ledger.is_symlink(), "unsafe-ledger")
@@ -324,24 +390,43 @@ def sweep(base, connect, now, daily=False):
             # relay-expired. clean() still checks locks and any live window age.
             for n in (grant.get("active"), *grant.get("retained", {})):
                 if n and re.fullmatch("[0-9a-f]{32}", n):
+                    reserved.add(n)
                     jobs.setdefault(n, set())
         stamp = base / "inventory.timestamp"
         due = daily or not stamp.exists() or now - stamp.stat().st_mtime >= DAY
+        inventory_error = None
         if due:
-            for key in listing(*get(), PREFIX):
-                jobs.setdefault(PATTERN.fullmatch(key)[1], set()).add(key)
+            try:
+                inventory = listing(*get(), PREFIX)
+            except Exception as exc:
+                # Never use partial discovery. Each known order still has to
+                # prove its own key with independent, complete listings.
+                inventory_error = exc
+            else:
+                for key in inventory:
+                    jobs.setdefault(PATTERN.fullmatch(key)[1], set()).add(key)
         errors = 0
         for n, keys in jobs.items():
             try:
-                clean(base, n, keys, now, get)
+                clean(
+                    base,
+                    n,
+                    keys,
+                    now,
+                    get,
+                    inventory_complete=due and inventory_error is None,
+                    reserved=reserved,
+                )
             except BlockingIOError:
                 continue
             except Exception as exc:
                 print("reconcile", n, type(exc).__name__, flush=True)
                 errors += 1
-        require(not errors, "review-required")
+        if inventory_error is not None:
+            raise inventory_error
         if due:
             stamp.touch()
+        require(not errors, "review-required")
         print("checked", len(jobs), "inventory", due)
 
 

@@ -176,6 +176,21 @@ env -i PATH=/usr/bin:/bin /usr/bin/python3 -ISB tests/support/run_workflow_isola
 env -i PATH=/usr/bin:/bin /usr/bin/python3 -ISB tests/support/run_workflow_isolated.py test_ft_expiry test_ft_cleanup
 ```
 
+### 分页清单与中断后的额度释放
+
+- 每日盘点分别读完对象和未完成上传的所有页面。每次请求先扣账户操作额度。分页标记丢失、重复、对象计数冲突或中途超出额度时，废弃这轮全局清单并报告失败，保留上次成功时间。已知订单仍可在剩余额度内按原键独立复核。发现同一键有多个版本或并存的上传时，保留现场。
+- 每笔订单加锁后才读取日志。损坏的日志会触发复核，其他订单仍继续处理。每日盘点的成功时间只说明全局清单完整，各订单的处理结果需单独查看。清理回执已写入、容量尚未归还时，必须重新确认原键下的对象和上传均不存在才能补记账。此时出现的新对象不会按旧回执删除。
+- 窗口已关闭或空上传已取消，但执行名额尚未释放时，按该订单日志修改时间和末次事件时间中较晚的一个计算保留期。默认 24 小时，可用 `FT_PAUSE_RETENTION_HOURS` 调整。期满后核对末窗偏移和摘要格式，或确认取消意图和失败事件相邻，并确认远端原键已空。共享账本的其他活动不会延长该订单的保留期。释放名额后，续传仍须验证接收端字节。
+
+在本机执行以下禁网回归。第二条可选，`SDK_DIR` 指向预先安装 boto3 及全部依赖的独立目录。也可为 `scripts/check-m1-release.py` 追加 `--storage-sdk-dir "$SDK_DIR"`，在解包后的中转代码上复测，并在 `verification.json` 中记录数量和 SDK 版本。
+
+```sh
+env -i PATH=/usr/bin:/bin /usr/bin/python3 -ISB tests/support/run_workflow_isolated.py test_ft_inventory test_ft_cleanup test_ft_expiry
+python3 -ISB tests/support/rehearse_storage_api.py "$SDK_DIR"
+```
+
+SDK 用例使用合成配置，在发送请求前返回模拟 XML，覆盖两种分页参数、逐页计费、缺失标记和 503 后不自动重试。三天过期用例使用模拟时钟和内存存储，只验证数据已经消失时的恢复逻辑。云端规则的实际执行仍须按下节独立验收。
+
 ### 云端生命周期核查
 
 在云端保留其他规则，分别为新旧中转**专用前缀**核对两项动作，即 3 天后过期完整对象、3 天后终止未完成上传。禁止将规则扩大到全桶。核实范围时记录匹配的规则和过期响应头，再在自然到期后分别检查已批准的对象探针、分片探针和范围外对照。模拟时间、手动删除及仅有响应头均不能证明自然到期回收。探针也须有单独的预算和归属记录。

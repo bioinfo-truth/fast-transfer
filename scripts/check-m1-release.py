@@ -46,12 +46,30 @@ def run(cwd, *args):
     return result.stdout.strip()
 
 
-def suite(root, *args):
-    output = run(root, *PYTHON, *args)
+def test_count(output):
     match = re.search(r"^Ran ([1-9][0-9]*) tests? in [^\n]+\n\nOK$", output, re.MULTILINE)
     if not match or "skipped=" in output:
         raise SystemExit("incomplete test run\n" + output[-1000:])
     return int(match[1])
+
+
+def suite(root, *args):
+    return test_count(run(root, *PYTHON, *args))
+
+
+def storage_sdk_suite(root, sdk):
+    """Load the verified relay payload plus an isolated, synthetic S3 transport."""
+    stage = root.parent / "storage-test"
+    shutil.copytree(root.parent / "extracted" / "release", stage)
+    harness = "tests/support/rehearse_storage_api.py"
+    (stage / harness).parent.mkdir(parents=True)
+    for script in (ISOLATED, harness):
+        shutil.copyfile(root / script, stage / script)
+    output = run(stage, *PYTHON, harness, sdk)
+    versions = re.search(r"^isolated SDK versions ([0-9.]+) ([0-9.]+)$", output, re.MULTILINE)
+    if not versions:
+        raise SystemExit("missing storage SDK versions")
+    return dict(tests=test_count(output), boto3=versions[1], botocore=versions[2])
 
 
 def package(root, output, revision, name, *options):
@@ -231,7 +249,14 @@ def main():
         type=Path,
         help="also package and retest Task using the pinned SDK LICENSE (requires --full)",
     )
+    parser.add_argument(
+        "--storage-sdk-dir",
+        type=Path,
+        help="also test the extracted relay offline using local boto3 dependencies",
+    )
     args = parser.parse_args()
+    if args.storage_sdk_dir is not None and not args.storage_sdk_dir.is_dir():
+        parser.error("expected a local directory with boto3 and its dependencies")
     if args.task_sdk_license is not None:
         if not args.full:
             parser.error("--task-sdk-license requires --full")
@@ -283,6 +308,8 @@ def main():
             root, args.destination, revision, "operator", "--operator-only"
         )
         packages = ["relay", "operator"]
+        if args.storage_sdk_dir is not None:
+            report["storage_sdk"] = storage_sdk_suite(root, args.storage_sdk_dir.resolve())
         if args.task_sdk_license is not None:
             report["task"] = task_package(
                 root,
