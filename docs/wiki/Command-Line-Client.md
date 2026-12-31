@@ -2,6 +2,23 @@
 
 当前为本地开发候选，代码和安装包尚未公开发布。目标是在 Linux 上复制一个文件即可看进度、核对清单或下载公开数据。已有[订单服务](https://github.com/bioinfo-truth/fast-transfer/wiki/R2-Multi-Order)的操作方也可用同一客户端提交和查询订单。客户端包不包含队列服务、云端执行器或凭据。
 
+## M2 本地清单任务
+
+[开发候选 #22](https://github.com/bioinfo-truth/fast-transfer/pull/22) 在 v0.2 原型上增加 `local` 命令。使用独立的本地目录管理每个任务。需要 Linux 与 Python 3.10 以上版本。下列命令从该分支构建，在新目录离线提交和查询，无需 API 或令牌。
+
+```sh
+python3 -ISB scripts/build-client.py --output ./dist/fast-transfer-m2
+./dist/fast-transfer-m2 local submit examples/ncbi-ecoli-protein/manifest.json -o ./batch
+./dist/fast-transfer-m2 local status ./batch --json
+```
+
+- 确认允许本机访问清单中的公开 HTTPS 来源后，运行 `./dist/fast-transfer-m2 local run ./batch`。顶层 `submit` 和 `status` 仍用于私有订单。既有中转订单不会自动回退到本机直连。
+- 在另一终端用 `local pause ./batch` 或 `local cancel ./batch` 请求停止。等待检查点确认。取消后保留已核验文件，任务不能重启。
+- 用 `local resume ./batch` 恢复暂停或进程中断的任务。用 `local retry ./batch` 补齐缺项。按文件复核，未完成文件从头下载，同名内容冲突时保留原文件并报告失败。
+- 脚本可按需调用 `local status ./batch --json`。只读一次本地记录。退出码 0 表示查询成功，只有 `state=complete` 才表示本地核验已完成。详见[命令、状态和测试](https://github.com/bioinfo-truth/fast-transfer/blob/6719a4072b748918ed2a5f9ba47eaa11fcb95032/docs/local-jobs.md)。
+
+开发服务器上 86 项客户端、任务、下载与空间专项测试通过，覆盖进程在发布前后退出和失败补传。测试使用合成来源。未实测公网下载、发布或部署。
+
 ## 离线试用与部署
 
 在包含客户端的源码目录执行下列命令。构建脚本只打包明确列出的模块，输出文件的 SHA-256，重复构建会替换同名产物。

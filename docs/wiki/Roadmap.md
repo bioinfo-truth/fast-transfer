@@ -23,8 +23,8 @@
 | 里程碑 | 目标版本 | 主要交付与验收 |
 | --- | --- | --- |
 | [M0 人工订单与数据交付 MVP](https://github.com/bioinfo-truth/fast-transfer/milestone/1) | 历史基线 | 人工录单、核验、分享和领取已完成验收。早期环境和工具的未结验证项保留原状态。 |
-| **[M1 可靠的切片传输引擎](https://github.com/bioinfo-truth/fast-transfer/milestone/2)** | **v0.3 · 当前优先** | 验证中转清理、断流恢复、共享预算、队列隔离、文件完整性和发布回滚。 |
-| [M2 极简 CLI 与本地任务管理](https://github.com/bioinfo-truth/fast-transfer/milestone/3) | v0.4 | 从 v0.2 本地原型出发，统一提交、进度、暂停、恢复、取消、重试和结构化状态。 |
+| **[M1 可靠的切片传输引擎](https://github.com/bioinfo-truth/fast-transfer/milestone/2)** | **v0.3 · 功能冻结，待部署验收** | 验证中转清理、断流恢复、共享预算、队列隔离、文件完整性和发布回滚。 |
+| [M2 极简 CLI 与本地任务管理](https://github.com/bioinfo-truth/fast-transfer/milestone/3) | **v0.4 · 开发中** | 从 v0.2 本地原型出发，统一提交、进度、暂停、恢复、取消、重试和结构化状态。 |
 | [M3 科研数据源接入](https://github.com/bioinfo-truth/fast-transfer/milestone/4) | v0.5 | 支持测序数据、数据库文件和公开 URL。优先通过 ENA 获取 FASTQ 和元数据，保留 SRA 回退。 |
 | [M4 智能加速与多目的地交付](https://github.com/bioinfo-truth/fast-transfer/milestone/5) | v0.6 | 按端到端表现自动选路，支持手动指定、故障切换和六种交付方式。 |
 | [M5 跨平台与极简部署](https://github.com/bioinfo-truth/fast-transfer/milestone/6) | v0.7 | 验证各平台和设备角色，提供单文件、SSH 自动部署和 Docker Compose。 |
@@ -34,9 +34,25 @@
 
 M1–M3 验收后开展小范围科研试用。各阶段沿用现有 Issues，里程碑下暂无工单的功能随开发进度拆分。
 
-### M1 执行顺序
+### M1 功能冻结与部署验收
 
-**当前优先解决 [#10](https://github.com/bioinfo-truth/fast-transfer/issues/10) 和 [#12](https://github.com/bioinfo-truth/fast-transfer/issues/12)。** 本轮在开发服务器进行隔离验证和发布包复建。运行端部署、真实订单验收与云端自然到期观察留到部署阶段。详见[中转与回收验证记录](https://github.com/bioinfo-truth/fast-transfer/wiki/R2-Multi-Order#m1-开发服务器验收)。
+**冻结范围**沿用 [M1 的六个 Issue](https://github.com/bioinfo-truth/fast-transfer/milestone/2)。候选提交为 [461e095](https://github.com/bioinfo-truth/fast-transfer/commit/461e09555bd0a9c2310fad01faa6045d05013a78)，由 [PR #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 汇总。新增客户端功能进入 M2。若验收发现必须修复的缺陷，单独记录修复提交、重建包和复测结果，保留原候选的证据。
+
+#### 现场验收清单
+
+按[逐项证据索引](https://github.com/bioinfo-truth/fast-transfer/blob/461e09555bd0a9c2310fad01faa6045d05013a78/docs/validation/m1-acceptance.md)和[切换与回滚说明](https://github.com/bioinfo-truth/fast-transfer/blob/461e09555bd0a9c2310fad01faa6045d05013a78/docs/relay-operations.md#切换和回滚)执行。以下各项需另行取得现场证据。各次验收在对应 Issue 记录版本、时间、脱敏结果和未通过项。
+
+- [ ] **切换前**核对[三个候选包的 SHA-256](https://github.com/bioinfo-truth/fast-transfer/wiki/R2-Multi-Order#m1-候选包-461e095-的独立核验)、现有入口、私有适配器和三端实际加载版本。确认交付卷、硬链接、磁盘余量和唯一清理定时器。保存旧代码、配置与只读状态快照。
+- [ ] **批准部署窗口后**暂停新派发，等待在途任务结束并核查锁。发现未决写入或版本不兼容时停止切换。使用隔离目录验证后再切换控制器与配套工作端，核实实际进程和定时器。
+- [ ] **中转与校验**先核实账户账期、其他服务预留和清单授权。用两份获准清单验证 A 断流时 B 可继续、A 恢复不重传已确认分片、交付端不直连。核对实际存储与操作用量、文件长度、摘要和适用的 gzip 完整性，检查空间底线与进程恢复。
+- [ ] **失败回收**在隔离环境注入下游预创建失败，核对完整对象、未完成上传、预算释放和断点保护，确保未误报交付。仅在核实剩余额度充足且不产生额外费用后，允许为[自然到期核查](https://github.com/bioinfo-truth/fast-transfer/blob/461e09555bd0a9c2310fad01faa6045d05013a78/docs/relay-operations.md#自然到期的两轮只读核查)新建专用探针。至少三天后核实两类资源均已消失、范围外对照仍在，排除其他清理动作。
+- [ ] **回滚与签收**遇到错误交付、重复上传、账本不符或越权清理立即停止派发。空闲后切回兼容版本和配套定时器，保留最新账本、订单与断点，核对恢复结果。按 Issue 分别签收，未取得自然到期证据时保持 #10 开放。
+
+### M2 开发启动
+
+从 [#21 本地清单任务](https://github.com/bioinfo-truth/fast-transfer/issues/21) 开始。首批工作复用 v0.2 客户端，使用本地目录管理任务，提供离线提交、前台执行、查询、暂停、恢复、取消、失败补传和 JSON 输出。详见[客户端用法](https://github.com/bioinfo-truth/fast-transfer/wiki/Command-Line-Client#m2-本地清单任务)。本地文件恢复与远端切片续传分开验收。
+
+### M1 验收顺序
 
 1. 先处理 [#10 中转清理](https://github.com/bioinfo-truth/fast-transfer/issues/10)。验证下游失败、中断和删除回执丢失后，能核对归属并回收完整对象与未完成上传。保护活跃任务和暂停期内的断点，暂停默认保留 24 小时，可配置。清理成功不能记为交付成功。云端自然过期需另行实测。
 2. 验证 [#12 断流续传与队列隔离](https://github.com/bioinfo-truth/fast-transfer/issues/12) 和 [#11 共享预算与准入](https://github.com/bioinfo-truth/fast-transfer/issues/11)。复用已确认分片，保留窗口计入额度，单个源站故障不阻塞其他可执行任务。
