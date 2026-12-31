@@ -456,3 +456,9 @@ GTDB R232 生产验收的 12 个官方分卷均已经百度网盘写入 NAS，�
 - [#12](https://github.com/bioinfo-truth/fast-transfer/issues/12) 本机复现了第二窗的第二片断流。另一项目先完成后，原上传只补缺片。已接收的上一窗发生变化时，保留分片与整窗容量。只有确认没有结果未知的写入时才让出名额。
 - [#11](https://github.com/bioinfo-truth/fast-transfer/issues/11) 在授权和账期有效、所有窗口均已关闭且远端占用已核清时，可在零新增额度下复核交付。控制端和接收端在发布前比对各自的窗口序列摘要。升级时先更新接收端再切换控制端。旧接收端缺少证明时不确认完成，升级后重试同一订单可复核已发布文件。详见[操作说明与复现命令](https://github.com/bioinfo-truth/fast-transfer/blob/997b6bb650e0499e7f3c881f108d9e5cee535036/docs/relay-operations.md#跨窗口续传与交付回执)。
 - 提交 `997b6bb` 在开发服务器通过 767 项禁网测试（含 243 项中转回归）、27 项回环测试、10 项发布演练和 3 项独立存储 SDK 模拟测试。三个发布包独立重建后 SHA-256 分别一致。未部署此集成版本，未实测真实源站和存储，[#10](https://github.com/bioinfo-truth/fast-transfer/issues/10) 的云端自然过期仍待验证。
+
+### 暂停记账中断后的恢复
+
+- [M1 集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 增加了[暂停补记与复现步骤](https://github.com/bioinfo-truth/fast-transfer/blob/fc930a27f8b71d8ceff636a1e63f898fcfbb5e65/docs/relay-operations.md#暂停记账中断后的恢复)。针对 [#12](https://github.com/bioinfo-truth/fast-transfer/issues/12) 和 [#11](https://github.com/bioinfo-truth/fast-transfer/issues/11)，若进程在写入暂停意图后、释放执行名额前退出，调度器或定时器可在锁内补记整窗占用。另一项目通过正常准入后可先执行，原订单继续时复用原上传。预算查询保持只读。
+- 补记不会重置 [#10](https://github.com/bioinfo-truth/fast-transfer/issues/10) 的清理期限。账号授权失效、窗口身份冲突或存在结果未知的写入时保留现场。单笔日志读取失败时隔离该项。接收盘恢复后连续丢失接收和发布回执时，按原订单重新校验，避免重复发布。
+- 提交 `fc930a2` 在开发服务器通过 781 项禁网测试（含 257 项中转回归及其中 14 项暂停与调度测试）、27 项回环测试、10 项发布演练和 3 项存储 SDK 模拟测试。三个发布包独立构建两次，SHA-256 分别一致。进程退出使用本机子进程，存储、时钟及数据使用测试环境。未部署此版本，未验证云端自然过期。
