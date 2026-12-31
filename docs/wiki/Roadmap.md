@@ -6,6 +6,8 @@
 
 **已确认采用[方案 B](https://github.com/bioinfo-truth/fast-transfer/wiki/First-Release#首发范围)。** 首发包括自动加速、断点续传、校验和可靠清理，提供 CLI、全屏 TUI、Web 控制台、JSON 输出及 MCP 接口，支持跨平台单文件、SSH 自动部署和 Docker Compose。多节点调度、实验室团队权限与官方托管服务安排在后续版本。
 
+[首版平台与设备角色](https://github.com/bioinfo-truth/fast-transfer/wiki/First-Release#首版平台与设备角色)已确定。Linux x86_64、Linux ARM64、Windows、macOS（仅 Apple Silicon）和 NAS（Docker）均纳入下载、远程管理和常驻服务的验收范围。中转节点仅覆盖 Linux x86_64 和 Linux ARM64。
+
 **传输开发优先级**已确定。首版优先完善[自研切片传输引擎](https://github.com/bioinfo-truth/fast-transfer/wiki/First-Release#切片传输引擎)，暂不接入 Aspera。建议优先验证断流恢复、源文件变化、并行任务互不阻塞和中转清理。
 
 首版计划支持按编号下载公开测序数据，通过公开链接加速下载科研文件，以及按名称和版本下载并校验生信数据库文件。数据库安装、索引构建和更新由下游流程工具负责。三类任务按需复用已有云端代下载和交付能力。详见[首版范围与验收边界](https://github.com/bioinfo-truth/fast-transfer/wiki/Product-and-Architecture#科研下载客户端首版范围)。
