@@ -443,3 +443,9 @@ GTDB R232 生产验收的 12 个官方分卷均已经百度网盘写入 NAS，�
 - [M1 集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 的[清理与恢复操作说明](https://github.com/bioinfo-truth/fast-transfer/blob/2429301430a14caed203775ef7a8cba7bb4fb2bd/docs/relay-operations.md#分页清单与中断后的额度释放)覆盖 [#10](https://github.com/bioinfo-truth/fast-transfer/issues/10)、[#12](https://github.com/bioinfo-truth/fast-transfer/issues/12) 和 [#11](https://github.com/bioinfo-truth/fast-transfer/issues/11)。对象与未完成上传分别翻页，账户按请求扣减。分页中断时废弃不完整的全局清单，已知订单可独立核查原键。单笔日志损坏时报告复核，其他订单继续清理。
 - 窗口已关闭或空上传已取消，若在释放执行名额前进程退出，按该订单最后活动时间计算保留期，其他任务写账不会延长等待。期满后复核断点或取消记录，确认原键已空才释放名额。清理回执与容量记账之间中断时也要重新检查，迟到的对象和上传保留待查。
 - 提交 `2429301` 在开发服务器通过 750 项禁网测试（含 226 项中转回归）、27 项回环测试和 9 项演练。另用解包后的中转程序、boto3 1.40.0 和 botocore 1.40.76 通过 3 项禁网测试，发送前返回模拟 XML。中转、操作员和 Task 三个包独立重建后 SHA-256 分别一致。三天过期场景使用模拟时钟，未验证云端自然到期，未部署。
+
+### 控制器末窗关闭后的重入（2026-12-31）
+
+在 r4 隔离环境中复现了[末窗释放中断](https://github.com/bioinfo-truth/fast-transfer/issues/12)。控制器写入最后一条 `window-closed` 后、保存共享账本前退出。重启时因接收偏移已到文件末尾，程序跳过传输循环，可能在取得整单回执后仍占有名额。现场当前的慢传输仍有接收进程和文件增长，不能按此故障处置。
+
+[兼容控制器 r5](https://github.com/bioinfo-truth/fast-transfer/commit/0ebc08ef3adf6a47535ba2989cfd506c974e85ae) 核对名额归属、已关闭各窗的连续性、摘要格式和最终偏移。不能有在途、待清理或扣留窗口。核对通过才在锁内补记释放，末窗已关闭时只请求接收端完成验收。该步骤不发送数据或消耗存储请求，已花费的操作不退回。记录冲突或授权过期时停止。开发机通过 584 项禁网测试、24 项回环测试及 16 个发布文件校验。运行环境隔离通过 99 项中转、15 项适配和 7 项轮转测试。现场仍在传输，保留 r4，等待无在途且锁空闲的切换窗口。
