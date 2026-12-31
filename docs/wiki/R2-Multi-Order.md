@@ -339,3 +339,11 @@ GTDB R232 生产验收的 12 个官方分卷均已经百度网盘写入 NAS，�
 [PR #18](https://github.com/bioinfo-truth/fast-transfer/pull/18) 对应 [#13](https://github.com/bioinfo-truth/fast-transfer/issues/13)。接收卷需预先准备可互相创建硬链接的 `incoming/` 与 `deliveries/`。候选版本提前拒绝目录缺失、符号链接或设备号不一致。开发服务器临时目录演练验证切换与回滚后保留最新授权、余额、断点和已交付文件。锁冲突、未决窗口、旧版无法识别的暂停对象或发布文件被改动时，演练会拒绝切换。
 
 最新干净检出通过 604 项禁网测试和 24 项本地回环测试，另通过 6 项隔离演练。发布包的 17 个文件通过校验，仅从包内加载的 112 项中转回归已计入上述禁网测试。复现步骤见[部署与恢复说明](https://github.com/bioinfo-truth/fast-transfer/blob/679c81d93f54add713d37c157a1be17bc4d056dd/docs/relay-operations.md)。本轮未部署、未访问真实云端，运行环境版本核对、自然过期和真实链路验收仍待完成。
+
+### 队列恢复回执与本机 HTTPS 断流
+
+[PR #19](https://github.com/bioinfo-truth/fast-transfer/pull/19) 补充 [#10](https://github.com/bioinfo-truth/fast-transfer/issues/10) 和 [#12](https://github.com/bioinfo-truth/fast-transfer/issues/12) 的队列恢复路径。接收或删除回执丢失后，队列可对账已绑定的对象。接收端必须先支持 `verified_tail`，在锁内重读已提交的末窗并核验 SHA-256。旧端缺少证明、断点损坏或中转对象被替换时停止。末窗关闭后进程在释放名额前退出，重新派发时可核对关闭记录并释放名额。创建、传片、合并或取消结果不明仍需复核。
+
+本机 HTTPS 测试复现首次 TCP 连接拒绝和第二片中途断流，核对逐次 Range 与 If-Match。另一单先完成，原单恢复后只补传缺片，整文件长度、SHA-256、MD5 和 gzip 校验通过。续读返回 403 或 412 时保留已上传片并停止推进。存储使用内存模拟，冷却使用测试时钟。
+
+本轮干净检出通过 613 项禁网测试和 27 项本地回环测试，另通过 6 项隔离切换演练。121 项中转回归已计入禁网结果。候选包共 17 个发布文件，解包复核通过。见[操作及复现步骤](https://github.com/bioinfo-truth/fast-transfer/blob/9f8cfebc87ea90f3c8b28483023149ea56c4c55a/docs/relay-operations.md)。未部署，真实链路和云端自然过期仍待验收。
