@@ -1,5 +1,7 @@
 """Persist source failures separately from uncertain storage writes."""
 
+import hashlib
+import json
 import math
 import re
 import time
@@ -301,18 +303,101 @@ def validate_resume(d, ask, seen):
     require(room["offset"] == pos and room["space"] >= meta["size"] - pos, "105-space-or-offset")
 
 
-def park_window(d, budget, length, **binding):
-    """Charge a paused window even while another order uses the slot."""
-    w = d["window"]
+def check_window_owner(d, grant):
+    """Old ledgers lack a window nonce. New ones must match even on cleanup re-entry."""
+    if grant.get("active") and "window_nonce" in grant:
+        window = d.get("window") or d.get("expired_window")
+        if window:
+            require(
+                grant["active"] == d["n"]
+                and isinstance(grant["window_nonce"], str)
+                and re.fullmatch("[0-9a-f]{32}", grant["window_nonce"])
+                and grant["window_nonce"] == window.get("nonce"),
+                "binding",
+            )
+
+
+def park_proof(d, event, length):
+    """Bind the paused inventory and order, independent of later probe retries."""
+    row = [
+        event,
+        length,
+        d["n"],
+        d["pos"],
+        d["meta"],
+        d["spec"],
+        d.get("approval"),
+        d.get("failure"),
+        {k: v for k, v in d["window"].items() if k != "park_intent"},
+    ]
+    return hashlib.sha256(
+        json.dumps(row, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def commit_park(d, budget):
+    """Under both locks, convert the active slot into one charged paused window."""
+    w, grant, n = d["window"], budget.d, d["n"]
+    event = d["event"]
+    intent = w["park_intent"]
+    length = intent["bytes"]
     require(
-        budget.d.get("active") == d["n"] and d["n"] not in budget.d.get("retained", {}),
+        grant.get("active") == n
+        and n not in grant.get("retained", {})
+        and grant.get("window_nonce") == w["nonce"]
+        and re.fullmatch("[a-f0-9]{32}", w["nonce"])
+        and w.get("upload")
+        and not w.get("received")
+        and not w.get("aborting")
+        and "inflight" not in w
+        and "expired_window" not in d
+        and type(length) is int
+        and 0 < length <= budget.available
+        and (budget.scoped_size is None or budget.scoped_size == d["meta"]["size"])
+        and intent["proof"] == park_proof(d, event, length),
         "retained-binding",
     )
-    budget.d.setdefault("gross_peak", budget.d["peak"])
-    budget.d["peak"] -= length
-    budget.d.setdefault("retained", {})[d["n"]] = dict(
-        offset=d["pos"], nonce=w["nonce"], bytes=length, **binding
-    )
+    limit = min(d["spec"]["width"], d["meta"]["size"] - d["pos"])
+    row = dict(offset=d["pos"], nonce=w["nonce"], bytes=length)
+    if event == "receiver-backoff":
+        require(
+            w.get("etag")
+            and w.get("parts")
+            and w.get("completing") is True
+            and w["length"] == length <= limit
+            and d["retry"]["reason"] == "receiver-space",
+            "retained-binding",
+        )
+        row["etag"] = w["etag"]
+    else:
+        require(
+            (
+                (event == "source-backoff" and d.get("retry"))
+                or (event == "source-blocked" and d.get("failure"))
+            )
+            and w.get("seen")
+            and "parts" not in w
+            and "etag" not in w
+            and length == limit,
+            "retained-binding",
+        )
+    grant.setdefault("gross_peak", grant["peak"])
+    grant["peak"] -= length
+    grant.setdefault("retained", {})[n] = row
+    grant["active"] = None
+    budget.spend()
+
+
+def park_window(d, log, budget, length, event):
+    """Persist the intent only after a definite outcome and before the ledger write."""
+    w = d["window"]
+    if "window_nonce" not in budget.d:
+        # An already active window from an older controller has no nonce in the ledger.
+        budget.d["window_nonce"] = w["nonce"]
+        budget.spend()
+    w["park_intent"] = dict(bytes=length, proof=park_proof(d, event, length))
+    log(event)
+    commit_park(d, budget)
 
 
 def release_after_failure(d, log, budget, s, up, head, length, step):
@@ -325,8 +410,7 @@ def release_after_failure(d, log, budget, s, up, head, length, step):
         # Keep the original MPU. Charge the entire window, not only visible
         # parts, until its owner reclaims it or cleanup confirms absence.
         w["seen"] = {str(i): tag for i, tag in seen.items()}
-        log(event)
-        park_window(d, budget, length)
+        park_window(d, log, budget, length, event)
     else:
         budget.check(1, 1)
         # Journal the intent before a potentially lost abort response. Never
@@ -338,9 +422,6 @@ def release_after_failure(d, log, budget, s, up, head, length, step):
         except Exception as exc:
             raise InputProblem("cleanup-unknown") from exc
         confirm_empty_abort(d, log, budget, s, up, head)
-        return
-    budget.d["active"] = None
-    budget.spend()
 
 
 def confirm_empty_abort(d, log, budget, s, up, head):
@@ -368,9 +449,6 @@ def confirm_empty_abort(d, log, budget, s, up, head):
 
 def prefix_proof(d, seen):
     """Bind a one-shot recovery decision to a previously audited inventory."""
-    import hashlib
-    import json
-
     window = d["window"]
     row = [
         d["n"],

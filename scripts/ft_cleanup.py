@@ -15,8 +15,14 @@ sys.path[:0] = [
 ]
 from ft_public_worker import save, identity, require, InputProblem
 from ft_account import authorized
-from ft_recovery import checked_parts, creation_interval, check_parked_parts, closed_windows_proof
-from ft_dynamic import B, check_window_object, require_period
+from ft_recovery import (
+    checked_parts,
+    creation_interval,
+    check_parked_parts,
+    closed_windows_proof,
+    check_window_owner,
+)
+from ft_dynamic import B, check_window_object, require_period, finish_pending_park
 
 DAY = 86400
 PREFIX = "ft206-validation/dynamic-"
@@ -251,6 +257,11 @@ def clean(base, n, keys, now, get, *, inventory_complete=False, reserved=None):
                 and d["pos"] >= 0,
                 "binding",
             )
+        if release:
+            check_window_owner(d, grant)
+        if release and w and "park_intent" in w:
+            grant = finish_pending_park(base, n, d)
+            release = False
         if release and d.get("event") == "window-closed":
             closed_windows_proof(d, grant)
         if w:

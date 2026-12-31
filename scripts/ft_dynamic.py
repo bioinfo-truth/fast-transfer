@@ -20,10 +20,12 @@ from ft_recovery import (
     check_retry,
     closed_windows_proof,
     park_window,
+    commit_park,
     confirm_empty_abort,
     part_inventory,
     prefix_length,
     check_parked_parts,
+    check_window_owner,
     release_after_failure,
     reconcile_expiry,
     verify_checkpoint,
@@ -72,8 +74,8 @@ def plan(size, space, peak):
 
 
 class Budget:
-    def __init__(self, n, owner=False, claim=None):
-        self.path = B / "allowance.json"
+    def __init__(self, n, owner=False, claim=None, *, base=None):
+        self.path = (B if base is None else base) / "allowance.json"
         require(
             self.path.is_file()
             and not self.path.is_symlink()
@@ -175,6 +177,53 @@ class Budget:
         self.snapshot = self.path.read_bytes()
 
 
+def finish_pending_park(base, n, d):
+    """Requires window.lock and the active order lock. Never contact either peer."""
+    require(
+        d.get("n") == n == identity(d["url"])
+        and d.get("route") == "r2"
+        and d["history"][-1][0] == d.get("event")
+        and type(d.get("pos")) is int
+        and d["pos"] >= 0,
+        "retained-binding",
+    )
+    budget = Budget(n, claim=d.get("approval"), base=base)
+    commit_park(d, budget)
+    return budget.d
+
+
+def recover_pending_park(requester, claim):
+    """A scheduler may repair a confirmed pause before retrying a busy admission."""
+    try:
+        guard = B / "window.lock"
+        require(not guard.is_symlink() and guard.is_file(), "unsafe")
+        with guard.open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            ledger = B / "allowance.json"
+            require(not ledger.is_symlink() and ledger.is_file(), "unsafe-ledger")
+            grant = json.loads(ledger.read_bytes())
+            authorized(grant, requester, claim)
+            require(requester in grant["jobs"], "not-reserved")
+            n = grant.get("active")
+            if not n or not re.fullmatch("[a-f0-9]{32}", n):
+                return False
+            path = B / (n + ".json")
+            owner = B / (n + ".lock")
+            require(not owner.is_symlink() and owner.is_file(), "unsafe")
+            with owner.open("rb") as held:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                require(not path.is_symlink() and path.is_file(), "unsafe")
+                d = json.loads(path.read_bytes())
+                if "park_intent" not in d.get("window", {}):
+                    return False
+                finish_pending_park(B, n, d)
+                return True
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
+        # Keep the owner's private details out of another project's response.
+        # The timer reports unresolved records for review.
+        return False
+
+
 def check_window_object(window, obj):
     """Match HEAD to the recorded transfer, including any previously observed version."""
     nonce = obj.get("Metadata", {}).get("session", "")
@@ -209,6 +258,10 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                 if key in budget.entry:
                     require(d.get(field) in (None, budget.entry[key]), "checksum-conflict")
                     d[field] = budget.entry[key]
+        check_window_owner(d, budget.d)
+        if budget.d.get("active") == n and "park_intent" in d.get("window", {}):
+            finish_pending_park(B, n, d)
+            budget = Budget(n, owner, claim)
         check_retry(d)
         final_proof = budget.check_start(d)
         proof = os.environ.get("FT_RESUME_PREFIX_PROOF")
@@ -345,6 +398,7 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                     "lost-checkpoint",
                 )
                 if not previous.get("received"):
+                    d.pop("retry", None)
                     previous["received"] = True
                     log("window-verified")
         if "expired_window" in d:
@@ -389,8 +443,13 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                     require(obj, "retained-object")
                     check_window_object(w, obj)
                     budget.d["peak"] += retained.pop(n)["bytes"]
-                    budget.d["active"] = n
+                    budget.d.update(active=n, window_nonce=w["nonce"])
                     budget.spend()
+                    # Persist the reclaimed object before the sink can write.
+                    # A lost reply must recheck the bytes, not replay the pause.
+                    w.pop("park_intent", None)
+                    d.pop("retry", None)
+                    log("object-bound")
                 else:
                     require(not obj, "retained-object")
             if not w:
@@ -402,9 +461,9 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                 )
                 budget.check(9, 6)
                 require(budget.d["end"] - time.time() > 1800, "reservation-ending")
-                budget.d["active"] = n
-                budget.spend()
                 w["nonce"] = secrets.token_hex(16)
+                budget.d.update(active=n, window_nonce=w["nonce"])
+                budget.spend()
                 log("create-intent")
                 budget.spend(a=1)
                 w["upload"] = s.create_multipart_upload(
@@ -469,8 +528,9 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                     # source and receiver. A conflict must not starve other jobs.
                     if n in retained:
                         budget.d["peak"] += retained.pop(n)["bytes"]
-                        budget.d["active"] = n
+                        budget.d.update(active=n, window_nonce=w["nonce"])
                         budget.spend()
+                        w.pop("park_intent", None)
                     w["seen"] = {str(i): tag for i, tag in seen.items()}
                     require(budget.d["end"] - time.time() > 1800, "reservation-ending")
                     parts = []
@@ -576,10 +636,7 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                                 attempt=1,
                                 at=time.time() + COOLDOWN,
                             )
-                            log("receiver-backoff")
-                            park_window(d, budget, w["length"], etag=w["etag"])
-                            budget.d["active"] = None
-                            budget.spend()
+                            park_window(d, log, budget, w["length"], "receiver-backoff")
                         raise
                     require(ans["offset"] == pos + w["length"], "offset")
                     d.pop("retry", None)
@@ -671,6 +728,9 @@ def reservation_status(n, owner=False, claim=None):
                 if d.get("approval") != (list(claim) if claim is not None else None):
                     return dict(allowed=False, reason="not-reserved")
                 require(d.get("route") in (None, "r2"), "legacy-direct-paused")
+                check_window_owner(d, row)
+                if row.get("active") == n and "park_intent" in d.get("window", {}):
+                    return dict(result, reason="park-release-pending", recovery="wait-for-cleanup")
                 if d.get("failure"):
                     result["failure"] = d["failure"]["category"]
                     raise InputProblem(d["failure"]["reason"])

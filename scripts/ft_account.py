@@ -216,6 +216,8 @@ def install(base, snapshot):
             require(snapshot["observed_at"] > prev["observed_at"], "stale-snapshot")
             for field in ("jobs", "manifests", "scope", "retained", "active", "periods"):
                 row[field] = old[field]
+            if old.get("active") and "window_nonce" in old:
+                row["window_nonce"] = old["window_nonce"]
             require(set(old["projects"]) <= set(projects), "missing-projects")
             if prev["period_start"] == snapshot["period_start"]:
                 require(prev["period_end"] == snapshot["period_end"], "period-conflict")
