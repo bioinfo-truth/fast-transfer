@@ -16,6 +16,32 @@
 
 首版计划支持按编号下载公开测序数据，通过公开链接加速下载科研文件，以及按名称和版本下载并校验生信数据库文件。数据库安装、索引构建和更新由下游流程工具负责。三类任务按需复用已有云端代下载和交付能力。详见[首版范围与验收边界](https://github.com/bioinfo-truth/fast-transfer/wiki/Product-and-Architecture#科研下载客户端首版范围)。
 
+### 产品里程碑
+
+以 [GitHub 里程碑](https://github.com/bioinfo-truth/fast-transfer/milestones) 跟踪交付。版本号为计划目标，发布日期随验收结果确定。下文历史记录中的 M1–M6 是旧版人工流程的步骤，统一归入当前 M0。
+
+| 里程碑 | 目标版本 | 主要交付与验收 |
+| --- | --- | --- |
+| [M0 人工订单与数据交付 MVP](https://github.com/bioinfo-truth/fast-transfer/milestone/1) | 历史基线 | 人工录单、核验、分享和领取已完成验收。早期环境和工具的未结验证项保留原状态。 |
+| **[M1 可靠的切片传输引擎](https://github.com/bioinfo-truth/fast-transfer/milestone/2)** | **v0.3 · 当前优先** | 验证中转清理、断流恢复、共享预算、队列隔离、文件完整性和发布回滚。 |
+| [M2 极简 CLI 与本地任务管理](https://github.com/bioinfo-truth/fast-transfer/milestone/3) | v0.4 | 从 v0.2 本地原型出发，统一提交、进度、暂停、恢复、取消、重试和结构化状态。 |
+| [M3 科研数据源接入](https://github.com/bioinfo-truth/fast-transfer/milestone/4) | v0.5 | 支持测序数据、数据库文件和公开 URL。优先通过 ENA 获取 FASTQ 和元数据，保留 SRA 回退。 |
+| [M4 智能加速与多目的地交付](https://github.com/bioinfo-truth/fast-transfer/milestone/5) | v0.6 | 按端到端表现自动选路，支持手动指定、故障切换和六种交付方式。 |
+| [M5 跨平台与极简部署](https://github.com/bioinfo-truth/fast-transfer/milestone/6) | v0.7 | 验证各平台和设备角色，提供单文件、SSH 自动部署和 Docker Compose。 |
+| [M6 TUI、Web 与 AI 原生接口](https://github.com/bioinfo-truth/fast-transfer/milestone/7) | v0.8 | 全屏 TUI、Web、JSON 和 MCP 共用任务状态、错误和确认规则。 |
+| [M7 首版正式发布](https://github.com/bioinfo-truth/fast-transfer/milestone/8) | v0.9 → v1.0 | v0.9 开展大规模真实任务、故障恢复和稳定性验证，v1.0 按首发范围验收并发布。 |
+| [M8 团队协作与平台化](https://github.com/bioinfo-truth/fast-transfer/milestone/9) | 远期 | 按需评估多节点、团队权限、托管服务和 Research Radar 联动。商业化保留为候选。 |
+
+M1–M3 验收后开展小范围科研试用。各阶段沿用现有 Issues，里程碑下暂无工单的功能随开发进度拆分。
+
+### M1 执行顺序
+
+1. 先处理 [#10 中转清理](https://github.com/bioinfo-truth/fast-transfer/issues/10)。验证下游失败、中断和删除回执丢失后，能核对归属并回收完整对象与未完成上传。保护活跃任务和暂停期内的断点，暂停默认保留 24 小时，可配置。清理成功不能记为交付成功。云端自然过期需另行实测。
+2. 验证 [#12 断流续传与队列隔离](https://github.com/bioinfo-truth/fast-transfer/issues/12) 和 [#11 共享预算与准入](https://github.com/bioinfo-truth/fast-transfer/issues/11)。复用已确认分片，保留窗口计入额度，单个源站故障不阻塞其他可执行任务。
+3. 结合 [#4 磁盘预算与逐文件恢复](https://github.com/bioinfo-truth/fast-transfer/issues/4)、[#5 分片限制与完整性](https://github.com/bioinfo-truth/fast-transfer/issues/5) 和 [#13 可复现发布与回滚](https://github.com/bioinfo-truth/fast-transfer/issues/13) 做集成验收。分别记录离线测试、实际部署和端到端结果。
+
+## 历史决策与验收记录
+
 > 2026-11-11最终验收：既定人工录单、单账号/单worker、审核manifest、官方SDK/API及境内人工原生分享MVP已逐项核对；两个不同真实任务本人领取确认、失败恢复/资源保护/逐文件清理、运行包和操作入口有证据。完整验收表见仓库docs/mvp-final-acceptance.md。生产SLA、长期运行、worker真实ENOSPC/OOM、自动刷新、收费/淘宝等不在已验收承诺内；后置性能工作和相关边界Issue继续开放，不合并草稿PR，不解除此前受阻操作限制。
 
 > 2026-11-11最新：用户明确允许安装检查及同步GitHub/Wiki。a6c75a1稳定性运行包已独立安装VPS，51载荷核验、7入口及合成任务创建/只读恢复诊断在禁网下通过，旧版保留、服务未切换，未读取网盘凭据或真实下载/上传/分享。此前“待部署/待发布”属历史状态。实际资源耗尽、自然认证到期和长期运行尚未验收。仓库证据：docs/validation/stability-runtime-deployment-2026-11-11.json。Goal为active，既有受阻来源/操作限制不变。
