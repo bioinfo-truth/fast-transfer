@@ -127,6 +127,33 @@ class Budget:
         self.snapshot = self.path.read_bytes()
 
 
+def pending_close(d, ledger):
+    if d.get("event") != "window-closed" or ledger.get("active") != d["n"]:
+        return False
+    rows = d.get("windows")
+    require(
+        "window" not in d
+        and "expired_window" not in d
+        and d["n"] not in ledger.get("retained", {})
+        and isinstance(rows, list)
+        and rows,
+        "lost-checkpoint",
+    )
+    end = 0
+    for row in rows:
+        require(isinstance(row, list) and len(row) == 4, "lost-checkpoint")
+        start, size, digest, count = row
+        require(
+            type(start) is int and start == end and type(size) is int and size > 0
+            and type(count) is int and count > 0
+            and isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest),
+            "lost-checkpoint",
+        )
+        end += size
+    require(type(d["pos"]) is int and end == d["pos"] <= d["meta"]["size"], "lost-checkpoint")
+    return True
+
+
 def run(d, log, rpc, client, ClientError, cut=False, owner=False):
     n = d["n"]
     url = d["url"]
@@ -201,6 +228,12 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False):
             )
         elif d.get("window"):
             require(budget.d.get("active") == n, "window-not-reserved")
+        if pending_close(d, budget.d):
+            # The durable close precedes ledger release. The final window
+            # skips the loop below, so replay only the missed ledger update.
+            budget.d["active"] = None
+            budget.spend()
+            budget.check_start(d)
         if "expired_window" in d:
             old = d["expired_window"]
             pos = d["pos"]
@@ -466,7 +499,8 @@ def reservation_status(n, owner=False):
                 result.update(next_retry=d["retry"]["at"], failure=d["retry"]["category"])
                 check_retry(d)
         grant.check_start(d)
-        if grant.d.get("active"):
+        closed_final = pending_close(d, grant.d) and d["pos"] == d["meta"]["size"]
+        if grant.d.get("active") and not closed_final:
             # A held slot is not permission to resume a write with no
             # remaining operations. Manual reconciliation still uses run().
             window = d.get("window", {})
