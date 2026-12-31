@@ -1,4 +1,4 @@
-"""Build and test a committed relay revision locally. Never install or start services."""
+"""Build and test a committed M1 revision locally. Never install or start services."""
 
 import argparse
 import gzip
@@ -85,13 +85,152 @@ def package(root, output, revision, name, *options):
     return dict(info, archive=archive.name, sha256=digest(archive))
 
 
+# SHA-256 of LICENSE shipped with the same SDK revision as the pinned helper.
+SDK_LICENSE_SHA256 = "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+TASK_SUITES = (
+    "test_task_readback",
+    "test_task_upload",
+    "test_task_upload_process",
+    "test_task_retry",
+    "test_task_inspect",
+    "test_task_recovery",
+    "test_stability",
+    "test_baidu_protocol",
+    "test_sdk_codec",
+)
+
+
+def unpack_task(archive, stage, revision, sdk, expected):
+    """Check each member against the build inputs before running the packaged code."""
+    stage.mkdir(mode=0o700)
+    inventory = {}
+    with tarfile.open(archive) as tar:
+        for entry in tar:
+            name = entry.name
+            mode = 0o500 if name == "bin/ft-sdk-codec" else 0o600
+            if (
+                not entry.isfile()
+                or name not in expected
+                or name in inventory
+                or Path(name).is_absolute()
+                or ".." in Path(name).parts
+                or entry.mode != mode
+            ):
+                raise SystemExit("invalid Task archive member")
+            target = stage / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with tar.extractfile(entry) as src, target.open("xb") as dst:
+                shutil.copyfileobj(src, dst)
+            target.chmod(mode)
+            actual = digest(target)
+            if expected[name] is not None and actual != expected[name]:
+                raise SystemExit("Task archive input mismatch")
+            inventory[name] = {"mode": mode, "sha256": actual}
+    if inventory.keys() != expected.keys():
+        raise SystemExit("incomplete Task archive")
+    manifest_digest = inventory.pop("release.json")["sha256"]
+    manifest = json.loads((stage / "release.json").read_bytes())
+    if (
+        manifest["schema"] != "fast-transfer-release-v1"
+        or manifest["revision"] != revision
+        or manifest["sdk_commit"] != sdk
+        or manifest["architecture"] != "linux-amd64"
+        or manifest["files"] != inventory
+    ):
+        raise SystemExit("Task release manifest mismatch")
+    return manifest_digest
+
+
+def task_package(root, output, revision, sdk_license, sdk):
+    archive = output / f"fast-transfer-task-{revision[:7]}.tar.gz"
+    info = json.loads(
+        run(
+            root,
+            *PYTHON,
+            "scripts/build-mvp-release.py",
+            "--helper",
+            root / HELPER,
+            "--sdk-license",
+            sdk_license,
+            "--output",
+            archive,
+        )
+    )
+    if info["revision"] != revision or info["archive_sha256"] != digest(archive):
+        raise SystemExit("Task release revision or archive changed")
+    paths = run(
+        root,
+        "git",
+        "ls-files",
+        "fast_transfer",
+        "examples/ncbi-ecoli-protein",
+        "scripts/baidu-sdk-codec-guard.py",
+        "third_party/baidupcs-go/LICENSE",
+    ).splitlines()
+    expected = {
+        p: digest(root / p)
+        for p in paths
+        if p.endswith((".py", ".json", ".md", ".txt", "/LICENSE"))
+    }
+    expected.update(
+        {
+            "bin/ft-sdk-codec": sdk["helper_sha256"],
+            "licenses/baidu-drive-sdk-go-LICENSE": SDK_LICENSE_SHA256,
+            "launcher.py": None,
+            "release.json": None,
+            "licenses/SDK-SOURCE.txt": None,
+        }
+    )
+    stage = root.parent / "task"
+    manifest = unpack_task(archive, stage, revision, sdk["sdk_commit"], expected)
+    if info["files"] != len(expected):
+        raise SystemExit("Task release file count mismatch")
+
+    # Only test harnesses and a public fixture come from the checkout. The
+    # imported runtime, guard and encoder must come from the actual archive.
+    for name in (
+        ISOLATED,
+        "tests/support/task_upload_process_worker.py",
+        "examples/ncbi-ecoli/manifest.json",
+        *(f"tests/{module}.py" for module in TASK_SUITES),
+    ):
+        target = stage / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / name, target)
+    helper = stage / HELPER
+    helper.parent.mkdir(parents=True)
+    shutil.copy(stage / "bin/ft-sdk-codec", helper)
+    count = suite(stage, ISOLATED, *TASK_SUITES)
+    return dict(
+        archive=archive.name,
+        sha256=info["archive_sha256"],
+        revision=revision,
+        count=len(expected) - 1,
+        manifest_sha256=manifest,
+        network_denied=count,
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path, help="new private output directory")
     parser.add_argument(
         "--full", action="store_true", help="include the pinned SDK and local SSE suites"
     )
+    parser.add_argument(
+        "--task-sdk-license",
+        type=Path,
+        help="also package and retest Task using the pinned SDK LICENSE (requires --full)",
+    )
     args = parser.parse_args()
+    if args.task_sdk_license is not None:
+        if not args.full:
+            parser.error("--task-sdk-license requires --full")
+        if (
+            not args.task_sdk_license.is_file()
+            or digest(args.task_sdk_license) != SDK_LICENSE_SHA256
+        ):
+            parser.error("expected the pinned SDK license")
     os.umask(0o077)
     if args.destination.exists() or args.destination.is_symlink():
         parser.error("destination already exists")
@@ -134,11 +273,18 @@ def main():
         report["operator"] = package(
             root, args.destination, revision, "operator", "--operator-only"
         )
-        (args.destination / "SHA256SUMS").write_text(
-            "".join(
-                report[k]["sha256"] + "  " + report[k]["archive"] + "\n"
-                for k in ("relay", "operator")
+        packages = ["relay", "operator"]
+        if args.task_sdk_license is not None:
+            report["task"] = task_package(
+                root,
+                args.destination.resolve(),
+                revision,
+                args.task_sdk_license.resolve(),
+                expected,
             )
+            packages.append("task")
+        (args.destination / "SHA256SUMS").write_text(
+            "".join(report[k]["sha256"] + "  " + report[k]["archive"] + "\n" for k in packages)
         )
         summary = json.dumps(report, sort_keys=True, indent=2)
         (args.destination / "verification.json").write_text(summary + "\n")

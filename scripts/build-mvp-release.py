@@ -4,6 +4,7 @@ No credential reads, dependencies fetched, or network calls. The SDK encoder
 must already have been built from the pinned integration and reviewed.
 """
 import argparse
+import gzip
 import hashlib
 import io
 import json
@@ -42,7 +43,8 @@ files['release.json']=((json.dumps(manifest,sort_keys=True,indent=2)+'\n').encod
 a.output.parent.mkdir(parents=True,exist_ok=True)
 fd=os.open(a.output,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
 with os.fdopen(fd,'wb') as stream:
-    with tarfile.open(fileobj=stream,mode='w:gz') as archive:
+    with gzip.GzipFile(filename='', mode='wb', fileobj=stream, mtime=0) as zipped, \
+            tarfile.open(fileobj=zipped, mode='w') as archive:
         for name,(data,mode) in sorted(files.items()):
             info=tarfile.TarInfo(name);info.mode=mode;info.size=len(data);info.mtime=0
             archive.addfile(info,io.BytesIO(data))
