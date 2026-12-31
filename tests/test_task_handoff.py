@@ -69,5 +69,5 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(self.output.read_text(),'preserve')
 
     def test_public_directory_refused(self):
-        public=self.root/'public';public.mkdir(mode=0o755)
+        public=self.root/'public';public.mkdir();public.chmod(0o755)
         with self.assertRaises(InputProblem):export_handoff(self.task,public/'handoff.json')

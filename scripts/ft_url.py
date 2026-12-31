@@ -23,7 +23,6 @@ from ft_public_worker import (
 from ft_relay_status import inspect_delivery
 from ft_environment import receiver, setting
 
-os.umask(0o077)
 A = Path.home() / ".local/state/fast-transfer-url"
 V = Path.home() / ".local/share/fast-transfer-private"
 SSH = [
@@ -167,6 +166,7 @@ def transfer(url, expected, mode, *, cut=False):
 
 
 if __name__ == "__main__":
+    os.umask(0o077)
     p = argparse.ArgumentParser()
     p.add_argument("url")
     p.add_argument("--sha256")
