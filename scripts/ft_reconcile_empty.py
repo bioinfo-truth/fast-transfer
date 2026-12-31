@@ -217,11 +217,12 @@ def _park(job, journal_sha256, expected, gate, rpc, client, claim):
                     require(d.get(field) == budget.entry[key], "checksum-conflict")
         grant = budget.d
         hold = dict(nonce=w["nonce"], offset=pos, bytes=length)
-        if expected:
-            hold["audited_prefix"] = prefix_proof(d, expected)
         retained = grant.setdefault("retained", {})
-        # Also recover interruption between saving the debit and the journal.
-        already = retained.get(job) == hold and grant.get("active") is None
+        # An older empty audit could stop between debit and journal without a
+        # proof in the ledger. Recheck both samples before upgrading that row.
+        legacy = not expected and retained.get(job) == hold
+        hold["audited_prefix"] = prefix_proof(d, expected)
+        already = (legacy or retained.get(job) == hold) and grant.get("active") is None
         require(already or (grant.get("active") == job and job not in retained), "not-bound")
         require(budget.available >= spec["width"] * 2 + 4 * dyn.Mi, "peak-budget")
         if grant.get("scope"):
@@ -251,8 +252,8 @@ def _park(job, journal_sha256, expected, gate, rpc, client, claim):
         if not already:
             grant.setdefault("gross_peak", grant["peak"])
             grant["peak"] -= length
-            retained[job] = hold
             grant["active"] = None
+        retained[job] = hold
         budget.spend()
         # Preserve the original intent and both observations. The controller
         # must re-list, probe and check the receiver again before any new PUT.
@@ -281,7 +282,7 @@ def _park(job, journal_sha256, expected, gate, rpc, client, claim):
             reason = "expired-prefix-upload"
         else:
             evidence["observed_empty"] = [observed, now]
-            w["audited_empty"] = True
+            w.update(audited_empty=True, audited_prefix=hold["audited_prefix"])
             reason = "expired-empty-upload"
         d["retry"] = dict(at=now, attempt=0, category="reconciled", reason=reason)
         d["event"] = "source-backoff"

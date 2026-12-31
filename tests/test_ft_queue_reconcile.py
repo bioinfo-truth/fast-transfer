@@ -31,12 +31,18 @@ class ReconcileQueue(RelayFixture):
         state = self.state()
         state.pop("meta")
         (self.root / (identity(self.first) + ".json")).write_text(json.dumps(state))
-        with (
-            patch.object(cli, "rpc") as rpc,
-            self.assertRaisesRegex(InputProblem, "lost-checkpoint"),
-        ):
-            self.submit(self.first)
-        rpc.assert_not_called()
+        before = self.ledger()
+        with patch.object(cli, "rpc") as rpc:
+            status = cli.transfer(self.first, None, "budget")
+            self.assertFalse(status["allowed"])
+            self.assertEqual(status["reason"], "lost-checkpoint")
+            self.assertEqual(status["recovery"], "reconcile-object-and-upload")
+            with self.assertRaisesRegex(PermissionError, "lost-checkpoint"):
+                self.submit(self.first)
+            with self.assertRaisesRegex(InputProblem, "lost-checkpoint"):
+                cli.transfer(self.first, None, "relay")
+            rpc.assert_not_called()
+        self.assertEqual(self.ledger(), before)
         self.assertEqual(len(self.cloud.objects), 1)
 
     def test_unknown_write_is_reported_without_reissuing_the_request(self):

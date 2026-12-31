@@ -253,6 +253,20 @@ env -i PATH=/usr/bin:/bin /usr/bin/python3 -ISB tests/support/run_workflow_isola
 env -i PATH=/usr/bin:/bin /usr/bin/python3 -ISB tests/support/run_workflow_isolated.py test_ft_park_recovery
 ```
 
+### 暂停后核对原上传
+
+开发服务器用模拟存储复现了两种故障。暂停日志里的原上传编号被换成列举别名，旧清理器仍向别名发出取消请求。活动订单或暂停订单的日志丢失时，旧预算查询仍允许发起任务。
+
+- 新暂停记录把 `park_intent` 的摘要同步写入共享账本的 `park_proof`。预算查询、传输和清理共用核对逻辑，覆盖原上传编号、已确认分片、窗口参数与所属订单。过期日志已保存而容量尚未归还时，继续核对 `expired_window`。探测重试时间变化和后续的源站拒绝不改变原暂停依据。
+- 日志与账本冲突报 `retained-binding`。已有占用但缺少原日志时，调度停止并报告 `lost-checkpoint`。保留已有预留，先恢复同一代日志和账本，再核对对象、原上传与接收端断点。禁止手改编号、补写摘要或把日志缺失视为新订单。定时器仍可执行账户级列举，不能据此取消编号冲突的上传。
+- 旧账本若仅有日志中的暂停意图，仍重算并核对日志摘要。人工核对的空上传和连续分片都以原编号和已确认清单计算 `audited_prefix`。旧空上传核对若中断于账本保存后，按原核对流程重新取得两轮证据，再补记摘要，容量只扣一次。更早且两端均无摘要的记录只具备原有身份检查。摘要用于发现记录不一致，无法防止两份记录被一起改写。
+
+以下回归使用临时文件和模拟存储，覆盖编号替换、暂停依据缺失、清理重入和旧账本兼容。
+
+```sh
+env -i PATH=/usr/bin:/bin /usr/bin/python3 -ISB tests/support/run_workflow_isolated.py test_ft_expiry test_ft_park_recovery test_ft_timeout_audit test_ft_prefix_audit
+```
+
 ### 跨窗口续传与交付回执
 
 窗口关闭后中断，或下一个窗口在源站断流后重试时，控制端要求接收端回读上一窗，核对偏移、长度及 SHA-256。若已确认已传分片且没有结果未知的写入，发现上一窗字节变化时保留原上传和整窗容量，报告完整性错误，并让其他订单使用执行名额。结果未知的写入仍须对账。

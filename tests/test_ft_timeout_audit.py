@@ -267,6 +267,35 @@ class TimeoutAudit(unittest.TestCase):
         self.assertEqual(self.env.grant()["peak"], after["peak"])
         self.assertEqual(self.env.grant()["a"], after["a"] - 10)
 
+    def test_audited_empty_handle_cannot_be_replaced_after_debit(self):
+        self.parked()
+        held = self.env.grant()
+        state = json.loads(self.path.read_bytes())
+        state["window"]["upload"] = "listed"
+        harness.save(self.path, state)
+        self.store.list_parts.reset_mock()
+        self.assertEqual(dyn.reservation_status(self.n)["reason"], "retained-binding")
+        with self.assertRaisesRegex(InputProblem, "retained-binding"):
+            self.env.run_job(self.a)
+        self.store.list_parts.assert_not_called()
+        self.assertEqual(self.env.grant(), held)
+
+    def test_legacy_interrupted_empty_audit_upgrades_without_double_charge(self):
+        with patch.object(audit, "save", side_effect=OSError()), self.assertRaises(OSError):
+            self.parked()
+        held = self.env.grant()
+        held["retained"][self.n].pop("audited_prefix")
+        harness.save(self.env.root / "allowance.json", held)
+        self.parked()
+        after = self.env.grant()
+        self.assertEqual(held["peak"], after["peak"])
+        self.assertEqual(held["a"] - 10, after["a"])
+        self.assertEqual(
+            after["retained"][self.n]["audited_prefix"],
+            json.loads(self.path.read_bytes())["window"]["audited_prefix"],
+        )
+        self.assertTrue(dyn.reservation_status(self.n)["allowed"])
+
     def test_permission_revoked_during_audit(self):
         self.gate.side_effect = [True, False]
         with self.assertRaisesRegex(InputProblem, "operator-check"):

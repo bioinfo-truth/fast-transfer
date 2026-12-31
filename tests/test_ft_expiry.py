@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 import test_ft_account as shared
 from ft_public_worker import identity, InputProblem
 import ft_cleanup as gc
+from ft_recovery import park_proof
 
 
 class Expiry(unittest.TestCase):
@@ -403,3 +404,123 @@ class Expiry(unittest.TestCase):
         self.assertIsNone(self.ledger()["active"])
         self.assertEqual(self.state()["failure"]["reason"], "late-part")
         self.assertEqual(self.env.submit(self.env.second)["state"], "complete")
+
+    def change_upload(self):
+        self.park_upload()
+        row = self.state()
+        self.assertNotEqual(row["window"]["upload"], "alternate")
+        row["window"]["upload"] = "alternate"
+        gc.save(self.path, row)
+        os.utime(self.path, (self.created.timestamp(),) * 2)
+
+    def test_changed_upload_cannot_replace_original_for_abort(self):
+        self.change_upload()
+        before = self.ledger()
+        with (
+            patch.object(self.cloud, "abort_multipart_upload", wraps=self.cloud.abort_multipart_upload) as abort,
+            self.assertRaisesRegex(InputProblem, "review-required"),
+        ):
+            self.sweep()
+        abort.assert_not_called()
+        self.cloud.list_parts.assert_not_called()
+        self.assertEqual(self.ledger()["retained"], before["retained"])
+        self.assertIn("window", self.state())
+
+    def test_changed_upload_stops_before_dispatch_and_does_not_block_peer(self):
+        self.change_upload()
+        env = self.env
+        before = self.ledger()
+        with patch.object(shared.cli, "rpc") as rpc:
+            self.assertEqual(env.budget(env.first)["reason"], "retained-binding")
+            with self.assertRaisesRegex(PermissionError, "retained-binding"):
+                env.submit(env.first)
+            with self.assertRaisesRegex(InputProblem, "retained-binding"):
+                shared.cli.transfer(env.first, None, "relay", claim=env.claim[env.first])
+            rpc.assert_not_called()
+        self.cloud.list_parts.assert_not_called()
+        self.assertEqual(self.ledger(), before)
+        self.assertEqual(env.submit(env.second)["state"], "complete")
+
+    def test_missing_parked_journal_never_probes_or_creates_a_new_job(self):
+        self.park_upload()
+        self.path.unlink()
+        self.check_missing_journal()
+        self.assertEqual(self.env.submit(self.env.second)["state"], "complete")
+
+    def test_missing_active_journal_never_probes_or_creates_a_new_job(self):
+        self.interrupt()
+        self.path.unlink()
+        self.check_missing_journal()
+        self.assertEqual(self.env.budget(self.env.second)["reason"], "reservation-busy")
+
+    def check_missing_journal(self):
+        env = self.env
+        before = self.ledger()
+        with patch.object(shared.cli, "rpc") as rpc:
+            self.assertEqual(env.budget(env.first)["reason"], "lost-checkpoint")
+            with self.assertRaisesRegex(PermissionError, "lost-checkpoint"):
+                env.submit(env.first)
+            with self.assertRaisesRegex(InputProblem, "lost-checkpoint"):
+                shared.cli.transfer(env.first, None, "relay", claim=env.claim[env.first])
+            rpc.assert_not_called()
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.ledger(), before)
+
+    def test_ledger_detects_missing_or_recomputed_journal_proof(self):
+        self.change_upload()
+        snapshot = self.path.read_bytes()
+        before = self.ledger()["retained"]
+        for change in ("drop", "recompute"):
+            with self.subTest(change=change):
+                row = json.loads(snapshot)
+                intent = row["window"].pop("park_intent")
+                if change == "recompute":
+                    intent["proof"] = park_proof(row, row["event"], intent["bytes"])
+                    row["window"]["park_intent"] = intent
+                gc.save(self.path, row)
+                os.utime(self.path, (self.created.timestamp(),) * 2)
+                with self.assertRaisesRegex(InputProblem, "review-required"):
+                    self.sweep()
+                self.assertEqual(self.env.budget(self.env.first)["reason"], "retained-binding")
+                self.assertFalse(self.cloud.aborts)
+                self.assertEqual(self.ledger()["retained"], before)
+
+    def test_older_ledger_checks_intent_and_preserves_valid_original_handle(self):
+        self.park_upload()
+        before = self.ledger()
+        before["retained"][self.job].pop("park_proof")
+        gc.save(self.env.ledger, before)
+        row = self.state()
+        row["window"]["upload"] = "alternate"
+        gc.save(self.path, row)
+        self.assertEqual(self.env.budget(self.env.first)["reason"], "retained-binding")
+        row["window"]["upload"] = self.key
+        gc.save(self.path, row)
+        self.assertEqual(self.env.submit(self.env.first)["state"], "complete")
+        self.assertEqual(self.cloud.created, [self.key])
+
+    def test_later_source_rejection_does_not_prevent_aged_upload_cleanup(self):
+        self.env.snapshot["valid_until"] += 3600
+        self.park_upload()
+        with patch.object(shared.cli, "rpc", side_effect=InputProblem("source-access-denied")):
+            with self.assertRaisesRegex(InputProblem, "source-access-denied"):
+                self.env.submit(self.env.first)
+        self.assertEqual(self.state()["event"], "source-blocked")
+        self.age()
+        self.sweep()
+        self.assertEqual(self.cloud.aborts, [self.key])
+        self.assertFalse(self.ledger()["retained"])
+        self.assertEqual(self.state()["failure"]["reason"], "source-access-denied")
+        self.assertEqual(self.state()["event"], "relay-expired")
+
+    def test_rolled_back_ledger_cannot_authorize_parked_upload_cleanup(self):
+        self.park_upload()
+        grant = self.ledger()
+        grant["peak"] += grant["retained"].pop(self.job)["bytes"]
+        gc.save(self.env.ledger, grant)
+        self.assertEqual(self.env.budget(self.env.first)["reason"], "retained-binding")
+        with self.assertRaisesRegex(InputProblem, "review-required"):
+            self.sweep()
+        self.assertFalse(self.cloud.aborts)
+        self.cloud.list_parts.assert_not_called()
+        self.assertEqual(self.state()["event"], "source-backoff")

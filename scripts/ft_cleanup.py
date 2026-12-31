@@ -19,6 +19,7 @@ from ft_recovery import (
     checked_parts,
     creation_interval,
     check_parked_parts,
+    check_retained_window,
     closed_windows_proof,
     check_window_owner,
 )
@@ -289,21 +290,9 @@ def clean(base, n, keys, now, get, *, inventory_complete=False, reserved=None):
                     d.get("meta", {}).get("size") == grant["scope"]["sizes"][n], "manifest-length"
                 )
         retained = grant.get("retained", {}).get(n)
-        if retained:
+        if retained or (w and not release):
             bound = w or (reconciled and d["expired_window"])
-            require(
-                bound
-                and retained["nonce"] == bound["nonce"]
-                and retained["offset"] == d["pos"]
-                and (
-                    "etag" not in retained
-                    or (
-                        retained["etag"] == bound.get("etag")
-                        and retained["bytes"] == bound.get("length")
-                    )
-                ),
-                "retained-binding",
-            )
+            check_retained_window(d, retained, bound)
         if reconciled and (release or retained) and not inventory_complete:
             # The previous process may have died after saving absence but
             # before releasing the ledger. A late object is never ours to

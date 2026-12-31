@@ -27,6 +27,7 @@ from ft_recovery import (
     part_inventory,
     prefix_length,
     check_parked_parts,
+    check_retained_window,
     check_window_owner,
     release_after_failure,
     reconcile_expiry,
@@ -77,6 +78,7 @@ def plan(size, space, peak):
 
 class Budget:
     def __init__(self, n, owner=False, claim=None, *, base=None):
+        self.n = n
         self.path = (B if base is None else base) / "allowance.json"
         require(
             self.path.is_file()
@@ -125,6 +127,17 @@ class Budget:
                 "cleanup-release-pending",
             )
             require(record.get("expired_window") and not record.get("window"), "lost-checkpoint")
+        held = self.d.get("retained", {}).get(self.n)
+        if self.d.get("active") or held:
+            require(
+                record.get("n") == self.n
+                and record.get("meta")
+                and record.get("spec")
+                and "pos" in record,
+                "lost-checkpoint",
+            )
+        if held or not self.d.get("active"):
+            check_retained_window(record, held, record.get("window"))
         final = "pos" in record and record["pos"] == record.get("meta", {}).get("size")
         pending = self.d.get("active") and record.get("event") == "window-closed"
         if final or pending:
@@ -349,22 +362,9 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
             require(meta["size"] == budget.d["scope"]["sizes"][n], "manifest-length")
         if n in retained:
             row = retained[n]
-            require(
-                row["offset"] == d["pos"]
-                and row["nonce"] == previous.get("nonce")
-                and previous.get("upload")
-                and row.get("audited_prefix") == previous.get("audited_prefix"),
-                "retained-binding",
-            )
             limit = min(spec["width"], meta["size"] - d["pos"])
             if "etag" in row:
-                require(
-                    row["etag"] == previous.get("etag")
-                    and previous.get("parts")
-                    and previous.get("length") == row["bytes"] <= limit
-                    and not previous.get("received"),
-                    "retained-binding",
-                )
+                require(row["bytes"] <= limit, "retained-binding")
                 # Don't spend a storage operation or reset the cleanup clock
                 # just because the receiving disk is still full.
                 room = ask("space", meta=meta, pos=d["pos"])
@@ -496,7 +496,6 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                     if selected:
                         require(not proof or proof == selected, "prefix-binding")
                         length = prefix_length(d, seen, selected, length, spec["step"])
-                        w["prefix_proof"] = selected
                         # Reuse this handle and window origin. Only future windows
                         # switch geometry, after the receiver confirms the prefix.
                         remaining = meta["size"] - pos - length
@@ -578,6 +577,8 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                         budget.spend()
                         w.pop("park_intent", None)
                     check_signing_window()
+                    if selected:
+                        w["prefix_proof"] = selected
                     w["seen"] = {str(i): tag for i, tag in seen.items()}
                     parts = []
                     for j in range(1, math.ceil(length / spec["step"]) + 1):
@@ -795,6 +796,8 @@ def reservation_status(n, owner=False, claim=None):
                     "lost-checkpoint",
                 )
                 return dict(result, allowed=True, reason="ok", recovery="verify-delivery")
+            if not d and row.get("active"):
+                grant.check(0, 1)
             final_proof = grant.check_start(d)
             if final_proof:
                 result["recovery"] = "verify-delivery"
@@ -812,7 +815,7 @@ def reservation_status(n, owner=False, claim=None):
         result["reason"] = exc.code
         if exc.code == "reservation-busy":
             result["recovery"] = "wait-for-slot-or-reconcile-active-window"
-        elif exc.code in UNCERTAIN.values():
+        elif exc.code in UNCERTAIN.values() or exc.code in ("lost-checkpoint", "retained-binding"):
             result["recovery"] = "reconcile-object-and-upload"
         elif exc.code == "cleanup-release-pending":
             result["recovery"] = "wait-for-cleanup"

@@ -347,6 +347,70 @@ def park_proof(d, event, length):
     ).hexdigest()
 
 
+def check_retained_window(d, row, window):
+    """Verify the paused generation before dispatch, expiry or releasing its charge."""
+    if row is None:
+        require(
+            not window or not {"park_intent", "audited_prefix", "audited_empty"}.intersection(window),
+            "retained-binding",
+        )
+        return
+    require(
+        isinstance(window, dict)
+        and window.get("upload")
+        and row["nonce"] == window.get("nonce")
+        and row["offset"] == d.get("pos")
+        and type(row["bytes"]) is int
+        and row["bytes"] > 0
+        and row.get("audited_prefix") == window.get("audited_prefix"),
+        "retained-binding",
+    )
+    if "etag" in row:
+        require(
+            row["etag"] == window.get("etag")
+            and window.get("parts")
+            and not window.get("received")
+            and window.get("length") == row["bytes"],
+            "retained-binding",
+        )
+    if "audited_prefix" in row:
+        # This also covers a two-sample audit with zero confirmed parts.
+        seen = window.get("seen", {})
+        require(
+            type(seen) is dict
+            and set(seen) == {str(i + 1) for i in range(len(seen))}
+            and bool(window.get("audited_empty")) == (not seen),
+            "retained-binding",
+        )
+        audited = {int(i): tag for i, tag in seen.items()}
+        require(
+            prefix_proof(dict(d, window=window), audited) == row["audited_prefix"],
+            "retained-binding",
+        )
+    # Manual audits and pre-intent journals have separate evidence. A new
+    # ledger must never silently downgrade to that path if the intent is lost.
+    if "park_intent" not in window and "park_proof" not in row:
+        return
+    intent = window.get("park_intent")
+    require(
+        isinstance(intent, dict)
+        and type(intent.get("bytes")) is int
+        and intent["bytes"] == row["bytes"]
+        and intent.get("proof")
+        and row.get("park_proof", intent["proof"]) == intent["proof"]
+        and ("etag" in row) == ("etag" in window),
+        "retained-binding",
+    )
+    # A later probe can set a failure, and expiry moves the same window
+    # into expired_window. Neither may change the original parked inventory.
+    original = dict(d, window=window, failure=None)
+    event = "receiver-backoff" if "etag" in row else "source-backoff"
+    valid = park_proof(original, event, row["bytes"]) == intent["proof"]
+    if not valid and d.get("failure") and "etag" not in row:
+        valid = park_proof(dict(d, window=window), "source-blocked", row["bytes"]) == intent["proof"]
+    require(valid, "retained-binding")
+
+
 def commit_park(d, budget):
     """Under both locks, convert the active slot into one charged paused window."""
     w, grant, n = d["window"], budget.d, d["n"]
@@ -370,7 +434,7 @@ def commit_park(d, budget):
         "retained-binding",
     )
     limit = min(d["spec"]["width"], d["meta"]["size"] - d["pos"])
-    row = dict(offset=d["pos"], nonce=w["nonce"], bytes=length)
+    row = dict(offset=d["pos"], nonce=w["nonce"], bytes=length, park_proof=intent["proof"])
     if event == "receiver-backoff":
         require(
             w.get("etag")
