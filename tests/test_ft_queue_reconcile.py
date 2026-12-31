@@ -56,6 +56,35 @@ class ReconcileQueue(RelayFixture):
         self.assertEqual(self.ledger(), before)
         self.assertFalse(self.cloud.puts)
 
+    def test_lost_abort_receipt_needs_explicit_reentry_and_confirmed_absence(self):
+        abort = self.cloud.abort_multipart_upload
+
+        def lost(**kw):
+            abort(**kw)
+            raise TimeoutError()
+
+        with (
+            patch.object(worker, "send", side_effect=InputProblem("source-connection")),
+            patch.object(self.cloud, "abort_multipart_upload", side_effect=lost),
+            self.assertRaisesRegex(InputProblem, "cleanup-unknown"),
+        ):
+            self.submit(self.first)
+        self.assertTrue(self.state()["window"]["aborting"])
+        self.now += 301
+        with self.assertRaisesRegex(PermissionError, "cleanup-unknown"):
+            self.submit(self.first)
+        with (
+            patch.object(self.cloud, "list_multipart_uploads", return_value={}),
+            self.assertRaisesRegex(InputProblem, "cleanup-unknown"),
+        ):
+            cli.transfer(self.first, None, "relay")
+        self.assertTrue(self.state()["window"]["aborting"])
+        self.assertEqual(self.ledger()["active"], identity(self.first))
+        self.assertFalse(self.cloud.puts)
+        self.assertEqual(cli.transfer(self.first, None, "relay")["state"], "complete")
+        self.assertEqual(len(self.cloud.aborts), 1)
+        self.assertFalse(self.ledger()["active"])
+
     def test_lost_sink_response_does_not_repeat_get_or_republish(self):
         self.lose_sink_response()
         with (

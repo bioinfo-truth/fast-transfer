@@ -65,10 +65,15 @@ class Store:
         del self.uploads[Key]
 
     def list_multipart_uploads(self, **kw):
-        return dict(Uploads=[], IsTruncated=False)
+        return dict(
+            Uploads=[dict(Key=k, UploadId=k) for k in self.uploads if k.startswith(kw["Prefix"])],
+            IsTruncated=False,
+        )
 
 
 class Recovery(unittest.TestCase):
+    size_a = 130 * dyn.Mi
+
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         for module, attr in [(dyn, "B"), (reserve, "B"), (cli, "A")]:
@@ -77,7 +82,7 @@ class Recovery(unittest.TestCase):
         self.enterContext(patch.object(time, "time", side_effect=lambda: self.now))
         self.enterContext(patch.object(time, "sleep", side_effect=self.advance))
         self.a, self.b = "https://example.org/a", "https://example.org/b"
-        self.sizes = {self.a: 130 * dyn.Mi, self.b: 1024}
+        self.sizes = {self.a: self.size_a, self.b: 1024}
         reserve.reserve_groups(
             {"one": [(self.a, self.sizes[self.a])], "two": [(self.b, self.sizes[self.b])]},
             600000000,
@@ -379,6 +384,29 @@ class Recovery(unittest.TestCase):
         self.assertFalse(self.store.aborts)
         self.assertFalse(self.store.puts)
 
+    def test_reentry_uses_remaining_approved_geometry_for_admission(self):
+        grant = self.grant()
+        grant["a"] = 20
+        save(self.root / "allowance.json", grant)
+        n = identity(self.a)
+        save(
+            self.root / (n + ".json"),
+            dict(
+                n=n,
+                url=self.a,
+                meta=dict(size=self.sizes[self.a]),
+                spec=dict(width=32 * dyn.Mi, step=32 * dyn.Mi),
+                pos=32 * dyn.Mi,
+                event="window-closed",
+                route="r2",
+            ),
+        )
+        self.assertEqual(dyn.reservation_status(n)["reason"], "operations-exhausted")
+        with self.assertRaisesRegex(InputProblem, "operations-exhausted"):
+            self.run_job(self.a)
+        self.assertFalse(self.calls)
+        self.assertEqual(grant, self.grant())
+
     def test_month_rollover_carries_binding_and_cannot_recredit(self):
         self.send_errors = ["short-source"] * 3
         with self.assertRaises(InputProblem):
@@ -482,6 +510,38 @@ class Recovery(unittest.TestCase):
                 self.run_job(self.a)
             self.assertEqual(merge.call_count, 1)
         self.assertFalse(self.delivered)
+
+    def test_abort_ack_loss_rechecks_absence_before_restarting(self):
+        abort = self.store.abort_multipart_upload
+        rpc = self.rpc
+
+        def fail_source(role, q):
+            if q["op"] == "send":
+                return {"error": "short-source"}
+            return rpc(role, q)
+
+        def lost(**kwargs):
+            abort(**kwargs)
+            raise TimeoutError()
+
+        with (
+            patch.object(self, "rpc", side_effect=fail_source),
+            patch.object(self.store, "abort_multipart_upload", side_effect=lost),
+        ):
+            with self.assertRaisesRegex(InputProblem, "cleanup-unknown"):
+                self.run_job(self.b)
+        self.assertEqual(self.grant()["active"], identity(self.b))
+        self.advance(301)
+        with patch.object(self.store, "list_multipart_uploads", return_value={}):
+            with self.assertRaisesRegex(InputProblem, "cleanup-unknown"):
+                self.run_job(self.b)
+        self.assertEqual(self.grant()["active"], identity(self.b))
+        self.assertEqual(len(self.store.created), 1)
+        self.run_job(self.b)
+        self.assertEqual(len(self.store.aborts), 1)
+        self.assertEqual(self.delivered, [self.b])
+        self.assertEqual(self.store.puts, [(self.b, 1)])
+        self.assertIsNone(self.grant()["active"])
 
     def test_lost_delete_reply_resumes_from_confirmed_sink(self):
         delete = self.store.delete_object

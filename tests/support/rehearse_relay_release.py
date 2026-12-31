@@ -40,6 +40,15 @@ class Rehearsal(fixtures.RelayFixture):
             output = command(sys.executable, "-ISB", BUILDER, cls.builds / name, cwd=checkout)
             if json.loads(output)["revision"] != rev:
                 raise RuntimeError("wrong-revision")
+        cls.operator = cls.builds / "operator"
+        command(
+            sys.executable,
+            "-ISB",
+            BUILDER,
+            "--operator-only",
+            cls.operator,
+            cwd=cls.builds / "candidate-checkout",
+        )
 
     def setUp(self):
         super().setUp()
@@ -187,34 +196,83 @@ class Rehearsal(fixtures.RelayFixture):
         self.assertEqual(self.current.resolve(), self.builds / "candidate")
         self.assertEqual(self.inventory(), before)
 
+    def test_operator_is_separate_and_not_a_relay_release(self):
+        self.switch("candidate")
+        self.assertFalse((self.current / "scripts/ft_reconcile_empty.py").exists())
+        command(
+            sys.executable,
+            "-ISB",
+            BUILDER,
+            "--verify",
+            "--operator-only",
+            self.operator,
+            cwd=self.builds / "candidate-checkout",
+        )
+        module = json.loads((self.operator / "release.json").read_bytes())
+        self.assertEqual(module["revision"], self.revision)
+        self.assertEqual(set(module["files"]), {"scripts/ft_reconcile_empty.py"})
+        with self.assertRaises(subprocess.CalledProcessError):
+            command(
+                sys.executable,
+                "-ISB",
+                BUILDER,
+                "--verify",
+                self.operator,
+                cwd=self.builds / "candidate-checkout",
+            )
+
     def test_run_relay_suite_from_release_only(self):
-        # Isolated Python has no project import path except this payload.
+        # Use a separate interpreter for the operator-only module. The regular
+        # suite has no path to it, matching the timer's deployment.
         self.switch("candidate")
         suite = self.builds / "candidate-checkout/tests"
         driver = """
 import sys, unittest
 from pathlib import Path
 payload = Path(sys.argv[1]).resolve()
-sys.path.insert(0, str(payload))
-tests = unittest.defaultTestLoader.discover(sys.argv[2], pattern="test_ft*.py")
+operator = Path(sys.argv[2]).resolve()
+audit = sys.argv[3] == "audit"
+sys.path[:0] = [str(payload), sys.argv[4]]
+if audit:
+    sys.path.insert(0, str(operator / "scripts"))
+tests = unittest.defaultTestLoader.loadTestsFromNames(sys.argv[5:])
 result = unittest.TextTestRunner().run(tests)
 for name, module in list(sys.modules.items()):
     if name.startswith(("ft_", "scripts.ft_", "fast_transfer.")):
-        if not Path(module.__file__).resolve().is_relative_to(payload):
+        expected = operator if name == "ft_reconcile_empty" and audit else payload
+        if not Path(module.__file__).resolve().is_relative_to(expected):
             raise SystemExit("unexpected-import")
+if ("ft_reconcile_empty" in sys.modules) != audit:
+    raise SystemExit("operator-import")
 if result.testsRun == 0 or result.skipped or not result.wasSuccessful():
     raise SystemExit("packaged-regression")
 print(result.testsRun)
 """
-        result = subprocess.run(
-            [sys.executable, "-ISB", "-c", driver, self.current, suite],
-            capture_output=True,
-            text=True,
-            cwd=self.home,
-            timeout=120,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        print("packaged relay tests", result.stdout.splitlines()[-1])
+        for mode in ("relay", "audit"):
+            modules = sorted(
+                p.stem
+                for p in suite.glob("test_ft*.py")
+                if (p.stem == "test_ft_timeout_audit") == (mode == "audit")
+            )
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-ISB",
+                    "-c",
+                    driver,
+                    self.current,
+                    self.operator,
+                    mode,
+                    suite,
+                    *modules,
+                ],
+                capture_output=True,
+                text=True,
+                cwd=self.home,
+                timeout=120,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            print("packaged", mode, "tests", result.stdout.splitlines()[-1])
 
     def test_worker_layouts_without_controller_checkout(self):
         self.switch("candidate")
