@@ -5,6 +5,7 @@ the failed worker's exit and the original 1800-second capability policy.
 This module cannot send bytes, abort, delete, create, complete or deliver.
 """
 
+from datetime import datetime
 import fcntl
 import hashlib
 import json
@@ -20,13 +21,27 @@ CLOCK_MARGIN = 300
 SAMPLE_GAP = 60
 
 
-def _inventory(store, budget, bucket, key, upload):
+def _empty_parts(store, budget, bucket, key, upload):
+    budget.spend(a=1)
+    page = store.list_parts(Bucket=bucket, Key=key, UploadId=upload)
+    require(
+        page.get("IsTruncated") is False
+        and page.get("Key") == key
+        and page.get("UploadId") == upload
+        and not page.get("Parts"),
+        "parts-or-incomplete",
+    )
+
+
+def _inventory(store, budget, bucket, key, upload, start, opened):
     args = dict(Bucket=bucket, Prefix=key)
     budget.spend(a=1)
     listing = store.list_objects_v2(**args)
     require(
         listing.get("IsTruncated") is False and not listing.get("Contents"), "object-or-incomplete"
     )
+    # Bracket the unique listing with checks on the original create receipt.
+    _empty_parts(store, budget, bucket, key, upload)
     budget.spend(a=1)
     listing = store.list_multipart_uploads(**args)
     rows = listing.get("Uploads", [])
@@ -37,18 +52,22 @@ def _inventory(store, budget, bucket, key, upload):
         and rows[0]["UploadId"],
         "generation-conflict",
     )
-    # Some stores encode the listed ID differently. The original handle must
-    # resolve on this key, and the listed generation must remain stable.
-    budget.spend(a=1)
-    page = store.list_parts(Bucket=bucket, Key=key, UploadId=upload)
+    # Do not infer identity from the opaque listed ID. Require both handles
+    # to be valid for this key, and bind exact initiation time to the journal.
+    row = rows[0]
+    stamp = row.get("Initiated")
     require(
-        page.get("IsTruncated") is False
-        and page.get("Key") == key
-        and page.get("UploadId") == upload
-        and not page.get("Parts"),
-        "parts-or-incomplete",
+        isinstance(stamp, datetime)
+        and stamp.utcoffset() is not None
+        and start <= stamp.timestamp() <= opened
+        and row.get("StorageClass") == "STANDARD",
+        "generation-binding",
     )
-    return hashlib.sha256(rows[0]["UploadId"].encode()).hexdigest()
+    _empty_parts(store, budget, bucket, key, row["UploadId"])
+    _empty_parts(store, budget, bucket, key, upload)
+    return (stamp.timestamp(), row["StorageClass"]), hashlib.sha256(
+        row["UploadId"].encode()
+    ).hexdigest()
 
 
 def _check_endpoints(d, rpc):
@@ -122,7 +141,13 @@ def park_expired_empty(job, journal_sha256, *, gate, rpc, client, claim=None):
             and w["inflight"] == list(range(1, count + 1)),
             "not-empty-intent",
         )
-        dispatched = d["history"][-1][1]
+        history = d["history"][-3:]
+        require(
+            [event[0] for event in history] == ["create-intent", "upload-open", "parts-requested"],
+            "creation-history",
+        )
+        start, opened, dispatched = (event[1] for event in history)
+        require(0 < start <= opened <= dispatched, "creation-history")
         require(time.time() >= dispatched + CAP_SECONDS + CLOCK_MARGIN, "capability-live")
         require(gate() is True, "operator-check")
         require(d.get("approval") == (list(claim) if claim is not None else None), "not-reserved")
@@ -141,10 +166,10 @@ def park_expired_empty(job, journal_sha256, *, gate, rpc, client, claim=None):
         if grant.get("scope"):
             require(grant["scope"]["sizes"][job] == meta["size"], "manifest-length")
         require(grant["end"] - time.time() > 1800 + SAMPLE_GAP, "reservation-ending")
-        budget.check(6, 0)
+        budget.check(10, 0)
         store, bucket = client()
         key = "ft206-validation/dynamic-" + job + "-" + str(pos) + ".bin"
-        first = _inventory(store, budget, bucket, key, w["upload"])
+        first, first_id = _inventory(store, budget, bucket, key, w["upload"], start, opened)
         observed = time.time()
         before = time.monotonic()
         time.sleep(SAMPLE_GAP)
@@ -154,7 +179,7 @@ def park_expired_empty(job, journal_sha256, *, gate, rpc, client, claim=None):
         )
         _check_endpoints(d, rpc)
         require(gate() is True and path.read_bytes() == raw, "operator-check")
-        second = _inventory(store, budget, bucket, key, w["upload"])
+        second, second_id = _inventory(store, budget, bucket, key, w["upload"], start, opened)
         require(first == second, "generation-changed")
         require(path.read_bytes() == raw, "journal-changed")
         now = time.time()
@@ -175,7 +200,9 @@ def park_expired_empty(job, journal_sha256, *, gate, rpc, client, claim=None):
                 dispatched=dispatched,
                 requested=w.pop("inflight"),
                 observed_empty=[observed, now],
-                generation=first,
+                initiated=first[0],
+                storage_class=first[1],
+                listed_id_digests=[first_id, second_id],
             )
         )
         w["audited_empty"] = True
