@@ -377,3 +377,10 @@ GTDB R232 生产验收的 12 个官方分卷均已经百度网盘写入 NAS，�
 [并行集成验证](https://github.com/bioinfo-truth/fast-transfer/commit/ebb16c23c2c1868b3d8e3d7f31b85fb1219b3b98)另行验证了项目子额度、接收端末窗证明和迟到分片保护，通过 650 项隔离测试、3 项本机 HTTPS 测试、24 项本地回环测试和 7 项演练。该组合未部署。现场仍依赖人工核准的本期预算，未接入实时账单，跨期须重新核准。[#10](https://github.com/bioinfo-truth/fast-transfer/issues/10) 的云端自然到期仍待独立验证。
 
 [#12](https://github.com/bioinfo-truth/fast-transfer/issues/12) 的小窗口已实际续传，代价是同等数据量需要更多请求。[ENA 官方下载说明](https://ena-docs.readthedocs.io/en/latest/retrieval/file-download.html)列出的 Globus 和 Aspera 可分别评估多文件中断恢复及专用客户端传输。两者均为候选，尚未核实现场授权、客户端、网络与费用。切换前须核对文件版本、长度和摘要，禁止仅按相同 run 编号拼接断点。
+
+### 已有分片且写入结果未知时的本机验收
+
+[集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 的 [操作员核查流程](https://github.com/bioinfo-truth/fast-transfer/blob/8fd4a0d9b7af4c2d04a74da7b413fe36a561d9f5/docs/relay-operations.md#分片请求超时后核实空上传和已有分片)已覆盖空上传和从首片起连续存在的分片。写入结果未知时，需先确认原授权、写入进程已停止、没有在途请求且旧签名已经过期。两轮查询分别核对创建编号和列举编号、创建时间、存储类型、分片大小和摘要。已有分片还需重读源字节。核查不签发上传链接，只有正常队列能补发缺片。
+
+- 本机用合成文件复现了第二片断流后子进程直接退出。核查后原上传继续占用整窗容量，另一单先完成。原单沿用创建编号，只补传第二片，最终长度、SHA-256、发布方 MD5 和 gzip 校验通过。核查后接收端末窗被改动、出现迟到分片或两个编号下的内容冲突时，停止续传并保留记录。
+- 提交 `8fd4a0d` 通过 662 项禁网测试、27 项本机回环测试和 7 项切换演练。161 项中转回归已计入禁网测试，其中 31 项覆盖超时核查。常规包和操作员包独立验证。此组合仅在开发服务器测试，未部署或操作真实云端。
