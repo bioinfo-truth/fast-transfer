@@ -526,3 +526,8 @@ GTDB R232 生产验收的 12 个官方分卷均已经百度网盘写入 NAS，�
 
 - [六个 Issue 的验收索引](https://github.com/bioinfo-truth/fast-transfer/blob/e3afb99cff0505557cba2c621a4620a28d08920a/docs/validation/m1-acceptance.md)按本机回归、历史实测和现场待验列出证据。[集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 的发布检查在同时构建中转与 Task 包时，新增两项解包后的禁网测试。
 - [#10](https://github.com/bioinfo-truth/fast-transfer/issues/10) 的测试用本地文件衔接两套模块，模拟百度预创建返回整数错误码 `20016`。正常落盘和接收回执丢失后恢复两种情况下，中转对象和未完成上传都已清空。另一订单仍可完成，失败任务的文件保留，重开后没有误报交付或重发预创建。旧整文件服务另有独立兼容补丁。真实 R2 三天自然到期、现场调度器和部署仍待核验。
+
+### 探测成功后的 DNS 故障与 HTML 错误响应
+
+- [#12](https://github.com/bioinfo-truth/fast-transfer/issues/12) 的[本机复验](https://github.com/bioinfo-truth/fast-transfer/blob/461e09555bd0a9c2310fad01faa6045d05013a78/docs/relay-operations.md#探测成功后源站不可用)覆盖首片上传后源站 DNS 查询失败、探测后网络不可达，以及正式读取或续读返回 HTML。连续连接失败时记录下次重试时间。源站解析到非公网地址或返回不合格内容时暂停自动重试。
+- [集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 在核实存储端状态后放行另一订单。保留已确认的首片和容量，恢复时只补缺片。空上传须取消并确认消失。存储端 DNS 异常与写入结果未知仍需对账。仅用模拟存储和本机回环验证，需同步升级控制器与源节点。
