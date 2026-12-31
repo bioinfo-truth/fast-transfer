@@ -462,3 +462,9 @@ GTDB R232 生产验收的 12 个官方分卷均已经百度网盘写入 NAS，�
 - [M1 集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 增加了[暂停补记与复现步骤](https://github.com/bioinfo-truth/fast-transfer/blob/fc930a27f8b71d8ceff636a1e63f898fcfbb5e65/docs/relay-operations.md#暂停记账中断后的恢复)。针对 [#12](https://github.com/bioinfo-truth/fast-transfer/issues/12) 和 [#11](https://github.com/bioinfo-truth/fast-transfer/issues/11)，若进程在写入暂停意图后、释放执行名额前退出，调度器或定时器可在锁内补记整窗占用。另一项目通过正常准入后可先执行，原订单继续时复用原上传。预算查询保持只读。
 - 补记不会重置 [#10](https://github.com/bioinfo-truth/fast-transfer/issues/10) 的清理期限。账号授权失效、窗口身份冲突或存在结果未知的写入时保留现场。单笔日志读取失败时隔离该项。接收盘恢复后连续丢失接收和发布回执时，按原订单重新校验，避免重复发布。
 - 提交 `fc930a2` 在开发服务器通过 781 项禁网测试（含 257 项中转回归及其中 14 项暂停与调度测试）、27 项回环测试、10 项发布演练和 3 项存储 SDK 模拟测试。三个发布包独立构建两次，SHA-256 分别一致。进程退出使用本机子进程，存储、时钟及数据使用测试环境。未部署此版本，未验证云端自然过期。
+
+### 源站限流与续读拒绝
+
+- [M1 集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 新增[本机 HTTPS 复现和恢复步骤](https://github.com/bioinfo-truth/fast-transfer/blob/6eb620ddba3aa194da5b235840c4c916907016b7/docs/relay-operations.md#源站限流与续读拒绝)。旧版在首片已确认、第二片断流、续读收到 503 时，A 留在 `parts-requested`，B 返回 `reservation-busy`。针对 [#12](https://github.com/bioinfo-truth/fast-transfer/issues/12) 和 [#11](https://github.com/bioinfo-truth/fast-transfer/issues/11)，源站 429 或明确的正等待时间会触发暂停。没有等待提示的临时 5xx 按限定次数退避。核清分片并保留整窗占用后，B 可先完成，A 到期后复用原上传。
+- 本版自动处理最长 24 小时的 `Retry-After`，超过上限或格式异常时转人工。等待时间不会延长 [#10 的清理期限](https://github.com/bioinfo-truth/fast-transfer/issues/10)。续读返回 200 或 416 时停止拼接。若存储写入结果未知，状态和预算查询均优先提示核查，禁止根据上一次源站退避时间重发。
+- 提交 `6eb620d` 在开发服务器通过 791 项禁网测试、36 项回环测试、10 项发布演练及 3 项存储 SDK 模拟测试。另从中转包及操作员包复跑其中 261 项禁网和 12 项 HTTPS 测试，从 Task 包复跑其中 121 项。三种包两次独立构建的摘要逐一一致。源站为本机 HTTPS 服务，存储与等待时间使用模拟环境，未访问实际 ENA 或 R2，未部署。
