@@ -329,3 +329,13 @@ GTDB R232 生产验收的 12 个官方分卷均已经百度网盘写入 NAS，�
 操作员提供实际账期、快照有效期、存储绑定、账户上限、已用量、其他预留、安全余量和项目子额度。传输请求同时扣减项目与账户余额，共享清理盘点由账户承担。未清理的分片继续占用容量。旧预留接口保留，新账本禁止覆盖旧账本。此方案依赖核准快照和单一控制服务，尚未接入实时账单。详见[准入与恢复说明](https://github.com/bioinfo-truth/fast-transfer/blob/bf611178f61601ee7644689d5d976f248e810b5d/docs/relay-operations.md)。
 
 开发服务器用两份独立清单验证跨项目拒绝、重复导入与重放、锁冲突、余额不足、退避期间的共享占用、同账期刷新和跨期续传。586 项禁网与 24 项本地回环测试通过，其中含 101 项中转测试。17 个发布文件构建与校验通过。未操作运行端或真实 R2 账户。
+
+### 磁盘不足、百度分片和版本回滚
+
+[PR #17](https://github.com/bioinfo-truth/fast-transfer/pull/17) 对应 [#4](https://github.com/bioinfo-truth/fast-transfer/issues/4) 和 [#5](https://github.com/bioinfo-truth/fast-transfer/issues/5)。两端每写入最多 1 MiB 载荷前复查剩余空间。接收失败时，已核验前缀保留，已合并对象继续占用额度并让出执行名额。冷却后复用对象前核对会话、长度和 ETag。空间仍不足时不重复请求存储。带 ETag 的暂停记录需要兼容版本处理。
+
+通用 Task 恢复或重试前复核清单、分片序号和账户限制。固定 SDK 编码器通过 1024 项清单和单字节尾片测试。实际账户权限和大文件上限仍待实测。磁盘峰值、内核 ENOSPC 与模拟配额错误的范围见[验证记录](https://github.com/bioinfo-truth/fast-transfer/blob/2a8612373cbb62aef812384fa1c58359daa340cd/docs/validation/m1-storage-integrity.md)。
+
+[PR #18](https://github.com/bioinfo-truth/fast-transfer/pull/18) 对应 [#13](https://github.com/bioinfo-truth/fast-transfer/issues/13)。接收卷需预先准备可互相创建硬链接的 `incoming/` 与 `deliveries/`。候选版本提前拒绝目录缺失、符号链接或设备号不一致。开发服务器临时目录演练验证切换与回滚后保留最新授权、余额、断点和已交付文件。锁冲突、未决窗口、旧版无法识别的暂停对象或发布文件被改动时，演练会拒绝切换。
+
+最新干净检出通过 604 项禁网测试和 24 项本地回环测试，另通过 6 项隔离演练。发布包的 17 个文件通过校验，仅从包内加载的 112 项中转回归已计入上述禁网测试。复现步骤见[部署与恢复说明](https://github.com/bioinfo-truth/fast-transfer/blob/679c81d93f54add713d37c157a1be17bc4d056dd/docs/relay-operations.md)。本轮未部署、未访问真实云端，运行环境版本核对、自然过期和真实链路验收仍待完成。
