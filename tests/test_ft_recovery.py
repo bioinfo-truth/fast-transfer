@@ -569,6 +569,24 @@ class Recovery(unittest.TestCase):
         self.assertFalse(self.store.aborts)
         self.assertEqual(self.store.puts, [(self.a, 1)])
 
+    def test_extra_part_in_parked_prefix_does_not_reclaim_slot(self):
+        self.send_errors = ["short-source"] * 3
+        with self.assertRaisesRegex(InputProblem, "short-source"):
+            self.run_job(self.a)
+        self.advance(301)
+        before = self.grant()
+        self.store.uploads[self.store.created[0]][1][2] = dict(
+            PartNumber=2, Size=64 * dyn.Mi, ETag='"%032x"' % 2
+        )
+        with self.assertRaisesRegex(InputProblem, "late-part"):
+            self.run_job(self.a)
+        self.assertEqual(self.grant()["retained"], before["retained"])
+        self.assertIsNone(self.grant()["active"])
+        self.assertEqual(self.store.puts, [(self.a, 1)])
+        self.assertFalse(self.store.aborts)
+        self.run_job(self.b)
+        self.assertEqual(self.delivered, [self.b])
+
     def test_new_budget_with_lower_limit_cannot_hide_retained_bytes(self):
         self.send_errors = ["short-source"] * 3
         with self.assertRaises(InputProblem):
