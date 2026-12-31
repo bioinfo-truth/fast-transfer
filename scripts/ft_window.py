@@ -95,6 +95,18 @@ def open_source(url, deadline, **options):
         problem = InputProblem(reason)
         problem.retry_after = exc.retry_after
         raise problem from None
+    except InputProblem as exc:
+        # The storage endpoint uses the same resolver. Only classify errors
+        # caught here, where the operation is certainly a source GET.
+        if exc.code == "nonpublic_dns_result":
+            raise InputProblem("source-access-denied") from None
+        if exc.code in ("dns_lookup_failed", "download_deadline"):
+            raise InputProblem("source-connection") from None
+        raise
+    except OSError as exc:
+        if exc.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN):
+            raise InputProblem("source-connection") from None
+        raise
 
 
 def error_reply(exc):
@@ -164,6 +176,7 @@ class SourceWindow:
             if_match=m["tag"] if ranged else None,
         )
         r = self.response
+        require("html" not in r.getheader("Content-Type", "").lower(), "not-file")
         require(
             r.getheader("Content-Encoding", "identity") == "identity"
             and (not m["tag"] or r.getheader("ETag") == m["tag"]),

@@ -1,10 +1,11 @@
 """Recover through the scheduler, not by bypassing the queue with a direct run."""
 
+import errno
 import json
 import os
 from unittest.mock import patch
 
-from test_ft_relay_delivery import RelayFixture, cli, dyn, identity, InputProblem, worker
+from test_ft_relay_delivery import RelayFixture, cli, dyn, identity, InputProblem, response, worker
 
 
 class ReconcileQueue(RelayFixture):
@@ -44,6 +45,102 @@ class ReconcileQueue(RelayFixture):
             rpc.assert_not_called()
         self.assertEqual(self.ledger(), before)
         self.assertEqual(len(self.cloud.objects), 1)
+
+    def test_origin_dns_loss_after_first_put_parks_and_reuses_the_upload(self):
+        self.interrupt = True
+        failures = []
+
+        def interrupted(url, *args, **kwargs):
+            if self.cloud.puts:
+                failures.append(kwargs.get("byte_range"))
+                raise InputProblem("dns_lookup_failed")
+            return self.read(url, *args, **kwargs)
+
+        with (
+            patch.object(worker, "open_public", side_effect=interrupted),
+            self.assertRaisesRegex(InputProblem, "source-connection"),
+        ):
+            self.submit(self.first)
+        self.assertIsNotNone(failures[0])
+        self.assertEqual(failures[1:], [None, None])
+        key = self.cloud.created[0]
+        self.assertEqual(self.cloud.puts, [(key, 1)])
+        status = cli.transfer(self.first, None, "status")
+        self.assertEqual(status["next_retry"], self.now + 300)
+        self.assertEqual(status["failure"], "source-connection")
+        row = self.ledger()
+        self.assertIsNone(row["active"])
+        self.assertEqual(row["retained"][identity(self.first)]["bytes"], len(self.files[self.first]))
+        self.assertEqual(self.submit(self.second)["state"], "complete")
+        self.now += 300
+        self.interrupt = False
+        self.assertEqual(self.submit(self.first)["state"], "complete")
+        self.assertEqual(self.cloud.created.count(key), 1)
+        self.assertEqual([i for name, i in self.cloud.puts if name == key], [1, 2])
+        self.assertFalse(self.cloud.uploads or self.cloud.objects)
+
+    def test_origin_route_lost_after_probe_confirms_empty_abort_before_peer(self):
+        def unavailable(url, *args, **kwargs):
+            if self.cloud.created:
+                raise OSError(errno.ENETUNREACH, "fixture-private")
+            return self.read(url, *args, **kwargs)
+
+        with (
+            patch.object(worker, "open_public", side_effect=unavailable),
+            self.assertRaisesRegex(InputProblem, "source-connection"),
+        ):
+            self.submit(self.first)
+        self.assertEqual(len(self.cloud.created), 1)
+        self.assertEqual(self.cloud.aborts, self.cloud.created)
+        self.assertFalse(self.cloud.puts or self.cloud.uploads)
+        self.assertNotIn("fixture-private", json.dumps(self.state()))
+        self.assertEqual(self.submit(self.second)["state"], "complete")
+
+    def reject_after_first_part(self, reason, category, headers=None):
+        self.interrupt = True
+
+        def changed(url, *args, **kwargs):
+            if self.cloud.puts:
+                if headers is None:
+                    raise InputProblem("nonpublic_dns_result")
+                if not kwargs.get("byte_range"):
+                    return response(b"", **headers), response(b""), 0
+            return self.read(url, *args, **kwargs)
+
+        with (
+            patch.object(worker, "open_public", side_effect=changed),
+            self.assertRaisesRegex(InputProblem, reason),
+        ):
+            self.submit(self.first)
+        self.assertEqual(self.state()["event"], "source-blocked")
+        self.assertEqual(self.state()["failure"]["category"], category)
+        self.assertNotIn("retry", self.state())
+        self.assertEqual(len(self.cloud.puts), 1)
+        self.assertEqual(len(self.cloud.uploads), 1)
+        self.assertFalse(self.cloud.aborts)
+        self.assertEqual(self.submit(self.second)["state"], "complete")
+
+    def test_nonpublic_source_resolution_is_held_without_retry(self):
+        self.reject_after_first_part("source-access-denied", "source-denied")
+
+    def test_empty_reprobe_keeps_confirmed_part(self):
+        self.reject_after_first_part("empty", "integrity", {"Content-Length": "0"})
+
+    def test_lengthless_reprobe_keeps_confirmed_part(self):
+        self.reject_after_first_part("unknown-length", "integrity", {})
+
+    def test_storage_dns_error_never_grants_source_retry_or_abort(self):
+        with (
+            patch.object(worker, "endpoint", side_effect=InputProblem("dns_lookup_failed")),
+            self.assertRaisesRegex(InputProblem, "dns_lookup_failed"),
+        ):
+            self.submit(self.first)
+        self.assertEqual(self.ledger()["active"], identity(self.first))
+        self.assertEqual(self.state()["event"], "parts-requested")
+        self.assertNotIn("retry", self.state())
+        self.assertFalse(self.cloud.aborts)
+        with self.assertRaisesRegex(PermissionError, "part-outcome-unknown"):
+            self.submit(self.first)
 
     def test_unknown_write_is_reported_without_reissuing_the_request(self):
         with (

@@ -29,17 +29,20 @@ SEND_TRANSIENT = HTTP_TRANSIENT | frozenset(
 )
 # Only definitive read-side rejections qualify. Ambiguous writes and
 # conflicting storage inventories must stay fenced for reconciliation.
-SOURCE_HOLD = HTTP_HOLD | frozenset(
+SOURCE_DENIED = frozenset({"source_access_denied", "source-access-denied"})
+SOURCE_INTEGRITY = frozenset(
     {
-        "source_access_denied",
-        "source-access-denied",
         "source_changed",
         "source-changed",
         "wrong-range",
         "wrong-length",
+        "not-file",
+        "unknown-length",
+        "empty",
         "source-validator-required",
     }
 )
+SOURCE_HOLD = HTTP_HOLD | SOURCE_DENIED | SOURCE_INTEGRITY
 DELAYS = (2, 4)
 COOLDOWN = 300
 
@@ -55,17 +58,12 @@ def failure_class(reason):
         return "source-http"
     if reason in TRANSIENT:
         return "source-connection"
-    if reason in ("source_access_denied", "source-access-denied"):
+    if reason in SOURCE_DENIED:
         return "source-denied"
-    if reason in (
-        "source_changed",
-        "source-changed",
+    if reason in SOURCE_INTEGRITY or reason in (
         "part-changed",
         "hash-mismatch",
         "manifest-length",
-        "wrong-range",
-        "wrong-length",
-        "source-validator-required",
         "window-hash",
         "transport-hash",
         "lost-checkpoint",

@@ -76,7 +76,11 @@ class Source(BaseHTTPRequestHandler):
                 self.send_error(416)
                 return
             start = CUT
+        if inject and self.server.fault == "html-body":
+            data = b"<!doctype html>" + data[15:]
         self.send_response(206 if span else 200)
+        if inject and self.server.fault == "html-type":
+            self.send_header("Content-Type", "text/html; charset=utf-8")
         if span:
             self.send_header("Content-Range", f"bytes {start}-{len(data) - 1}/{len(data)}")
         self.send_header("Content-Length", str(len(data) - start))
@@ -160,6 +164,24 @@ class LocalHTTPS(RelayFixture):
         self.assertEqual(self.cloud.created.count(key), 1)
         self.assertEqual([i for name, i in self.cloud.puts if name == key], [1, 2])
         self.assertFalse(self.cloud.uploads or self.cloud.objects)
+
+    def test_html_on_resume_preserves_first_part_and_releases_slot(self):
+        self.reject_resume("html-type", "not-file", "integrity")
+
+    def test_html_body_after_successful_probe_aborts_empty_upload(self):
+        SERVER.fault = "html-body"
+        SERVER.fail_full = 2
+        with self.assertRaisesRegex(InputProblem, "not-file"):
+            self.submit(self.first)
+        self.assertEqual(len(self.cloud.created), 1)
+        self.assertFalse(self.cloud.puts or self.cloud.uploads)
+        self.assertEqual(self.cloud.aborts, self.cloud.created)
+        self.assertEqual(cli.transfer(self.first, None, "status")["failure"], "integrity")
+        self.assertEqual(self.submit(self.second)["state"], "complete")
+        before = list(SERVER.log)
+        with self.assertRaisesRegex(PermissionError, "not-file"):
+            self.submit(self.first)
+        self.assertEqual(SERVER.log, before)
 
     def test_range_permission_denied(self):
         self.reject_resume(403, "source_access_denied", "source-denied")

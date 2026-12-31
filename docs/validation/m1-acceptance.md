@@ -26,7 +26,7 @@ python3 -ISB scripts/check-m1-release.py --full --window-study \
 
 | 验收点 | 开发机证据 |
 | --- | --- |
-| 分类、退避、禁止直连 | [回环 HTTPS](../../tests/support/local_relay_https.py)覆盖拒绝连接、短响应、权限错误、限流和版本冲突。test_ft_retry_budget、test_ft_relay_status、test_ft_url 覆盖预算、占用和路由。 |
+| 分类、退避、禁止直连 | [回环 HTTPS](../../tests/support/local_relay_https.py)覆盖拒绝连接、短响应、权限错误、限流和版本冲突。[源站故障复验](../relay-operations.md#探测成功后源站不可用)覆盖 DNS、路由和 HTML 错误页。test_ft_retry_budget、test_ft_relay_status、test_ft_url 覆盖预算、占用和路由。 |
 | 原上传恢复与让出名额 | test_01_refused_then_short_body_then_recovery 检查断流后另一订单推进和原上传续传。test_ft_park_recovery、test_ft_recovery 检查占用、重入及结果未知时的保护。 |
 | 重启、幂等、完整性 | test_ft_relay_delivery、test_ft_receiver_commit、test_ft_window_recovery 核对窗口和文件回执、长度、SHA-256、可用时的 MD5 和 gzip。 |
 | 窗口和候选来源 | [八组窗口实验](m1-relay-window-study.json)和[渠道评估](../relay-operations.md#获取渠道与窗口评估)用于分析重传代价。Globus、Aspera 未启用。没有验证实际 ENA 线路、替代渠道授权或跨来源字节一致性。 |
