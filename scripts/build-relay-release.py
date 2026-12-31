@@ -22,6 +22,7 @@ SCRIPTS = (
     "ft_relay_status",
     "ft_reserve",
     "ft_url",
+    "ft_watch",
     "ft_window",
 )
 OPERATOR_FILES = ("scripts/ft_reconcile_empty.py", "scripts/ft_lifecycle_audit.py")
