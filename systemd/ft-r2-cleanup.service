@@ -1,0 +1,9 @@
+[Unit]
+Description=Reconcile expired fast-transfer relay windows
+[Service]
+Type=oneshot
+UMask=0077
+EnvironmentFile=%h/.config/fast-transfer/relay.env
+WorkingDirectory=%h/.local/share/fast-transfer-private/current/scripts
+ExecStart=%h/.local/share/fast-transfer-private/runtime/bin/python -IB %h/.local/share/fast-transfer-private/current/scripts/ft_cleanup.py
+TimeoutStartSec=300

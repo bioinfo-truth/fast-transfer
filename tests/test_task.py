@@ -38,6 +38,17 @@ class TaskTests(unittest.TestCase):
         self.task.next_source(downloader=self.downloader)
         return self.task
 
+    def test_default_and_configured_file_size_boundaries(self):
+        entry = self.manifest['files'][0]
+        for maximum, options in ((1024**3, {}), (4*1024**3, {'max_file_bytes': 5*1024**3}),
+                                 (20*1000**3, {'max_file_bytes': 20*1000**3, 'part_bytes': 32*1000**2})):
+            with self.subTest(maximum=maximum):
+                entry['size'] = maximum
+                Task.create(self.parent, self.manifest, **options)
+                entry['size'] += 1
+                with self.assertRaisesRegex(InputProblem, 'transfer_limits'):
+                    Task.create(self.parent, self.manifest, **options)
+
     def test_create_snapshots_multiple_inputs_and_private_records(self):
         second = json.loads(json.dumps(self.manifest['files'][0]));second['name']='second.fna'
         self.manifest['files'].append(second)
