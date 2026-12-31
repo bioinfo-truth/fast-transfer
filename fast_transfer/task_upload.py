@@ -292,7 +292,7 @@ def run_next(task, factory, account_sha256, *, timeout=600, checkpoint_hook=None
             or type(timeout) not in (int,float) or not 0 < timeout <= 900 or type(readback_only) is not bool):
         fail('task_upload_scope_invalid')
     control = TransferControl(deadline=time.monotonic()+timeout)
-    with task.locked() as db:
+    with task.worker() as db:
         manifest, settings, rows = task.context(db)
         spec = task.spec_digest(manifest,settings)
         if approved_task_spec_sha256 is not None and approved_task_spec_sha256 != spec:
@@ -529,7 +529,8 @@ def main(argv=None):
         result['resource_samples']=samples.summary()
         print(json.dumps(result,sort_keys=True));return 0
     except (StageFailure,InputProblem) as exc:
-        print(json.dumps({'status':'manual_review','reason':safe_reason(exc.code),
+        status = 'busy' if exc.code == 'task_worker_busy' else 'manual_review'
+        print(json.dumps({'status':status,'reason':safe_reason(exc.code),
                           'cloud_verified':False,'automatic_retry':False,
                           'api_diagnostics':last_protocol[0].diagnostics if last_protocol[0] is not None else [],
                           'resource_samples':samples.summary() if samples is not None else None}));return 2

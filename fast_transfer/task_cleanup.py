@@ -14,7 +14,7 @@ from .upload_stage import StageFailure, file_stamp, source_identity
 
 def cleanup_file(task, index, *, checkpoint_hook=None):
     if type(index) is not int or index < 0:fail('cleanup_index_invalid')
-    with task.locked() as db:
+    with task.worker() as db:
         manifest,settings,rows=task.context(db)
         row=next((r for r in rows if r['idx']==index),None)
         if row is None or row['phase'] not in ('cloud_verified','cleaned'):
@@ -77,7 +77,8 @@ def main(argv=None):
     a=p.parse_args(argv)
     try:result=cleanup_file(Task(a.tasks_dir,a.job_id),a.index)
     except (InputProblem,StageFailure) as exc:
-        print(json.dumps({'status':'manual_review','reason':exc.code}));return 2
+        status = 'busy' if exc.code == 'task_worker_busy' else 'manual_review'
+        print(json.dumps({'status':status,'reason':exc.code}));return 2
     except Exception:
         print(json.dumps({'status':'manual_review','reason':'cleanup_local_failure'}));return 2
     print(json.dumps(result,sort_keys=True));return 0

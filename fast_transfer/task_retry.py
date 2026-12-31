@@ -41,7 +41,7 @@ def _process_part(task, factory, account_sha256, part, approved_task_spec_sha256
             or type(account_sha256) is not str or not re.fullmatch('[0-9a-f]{64}',account_sha256)
             or type(timeout) not in (int,float) or not 0 < timeout <= 900):
         fail('task_retry_scope_invalid')
-    with task.locked() as db:
+    with task.worker() as db:
         manifest,settings,rows=task.context(db);spec=task.spec_digest(manifest,settings)
         if spec!=approved_task_spec_sha256:fail('task_retry_scope_invalid')
         unknowns=db.execute("SELECT * FROM operations WHERE outcome='unknown'").fetchall()

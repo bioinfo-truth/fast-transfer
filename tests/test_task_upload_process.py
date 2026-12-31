@@ -10,6 +10,7 @@ import unittest
 
 import test_task_upload as fixture
 from fast_transfer.task import Task, encoded
+from fast_transfer.intake import InputProblem
 # This helper module contains no top-level execution.
 sys.path.insert(0,str(Path(__file__).resolve().parent/'support'))
 from task_upload_process_worker import save_cloud, load_cloud
@@ -32,7 +33,7 @@ class UploadProcessTests(unittest.TestCase):
                                 stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
                                 env={'PYTHONDONTWRITEBYTECODE':'1'},start_new_session=True)
 
-    def kill_at(self,checkpoint):
+    def kill_at(self,checkpoint,while_running=None):
         process=self.start(checkpoint)
         try:
             ready,_,_=select.select([process.stdout],[],[],20)
@@ -42,6 +43,8 @@ class UploadProcessTests(unittest.TestCase):
                 out,err=process.communicate(timeout=10)
                 self.fail('worker checkpoint failed: '+repr((marker,out,err)))
             self.assertIsNone(process.poll())
+            if while_running is not None:
+                while_running()
             os.kill(process.pid,signal.SIGKILL);process.wait(timeout=10)
             self.assertEqual(process.returncode,-signal.SIGKILL)
         finally:
@@ -190,3 +193,20 @@ class UploadProcessTests(unittest.TestCase):
         self.assertEqual(result['reason'], 'task_retry_receipt_unproven')
         self.assertEqual(self.task.view()['unknown_operations'], 1)
         self.assertEqual(load_cloud(self.snapshot).events.count('part:0'), 2)
+
+    def test_other_download_waits_for_upload_exit_then_worker_slot_is_released(self):
+        self.prepare()
+        save_cloud(self.cloud,self.snapshot)
+        other = Task.create(self.root,self.manifest)
+        before = other.view()
+
+        def while_running():
+            with self.assertRaisesRegex(InputProblem, "task_worker_busy"):
+                other.next_source(downloader=self.download)
+            self.assertEqual(other.view(),before)
+
+        self.kill_at("part:0",while_running=while_running)
+        self.assertEqual(other.next_source(downloader=self.download)["status"], "source_verified")
+        cloud = self.finish()
+        self.assertEqual(cloud.events.count("part:0"), 1)
+        self.assertEqual(cloud.events.count("commit"), 1)

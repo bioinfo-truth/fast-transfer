@@ -205,6 +205,25 @@ class Task:
             os.close(lock)
 
     @contextlib.contextmanager
+    def worker(self):
+        """Serialize disk-consuming stages for jobs in one private tasks directory."""
+        # The normal per-job lock still protects receipts and permits status
+        # queries on other jobs. A directory flock leaves no stale lock file.
+        with self.locked() as db:
+            parent = private_directory(self.root.parent)
+            slot = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                try:
+                    fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise InputProblem('task_worker_busy', 'busy') from None
+                if not os.path.samestat(os.fstat(slot), parent.stat()):
+                    fail('space_directory_changed')
+                yield db
+            finally:
+                os.close(slot)
+
+    @contextlib.contextmanager
     def _using_db(self, db=None):
         """Internal worker reuse while its outer task lock remains held."""
         if db is not None:
@@ -355,7 +374,7 @@ class Task:
         if type(timeout) not in (int, float) or not 0 < timeout <= 86400:
             fail('task_source_timeout_invalid')
         downloader = downloader or download_verified
-        with self.locked() as db:
+        with self.worker() as db:
             manifest, settings, rows = self.context(db)
             pending = next((r for r in rows if r['phase'] not in ('cloud_verified', 'test_cloud_verified', 'cleaned')), None)
             if pending is None:
@@ -402,7 +421,7 @@ class Task:
 
     def recover_source(self, index):
         """Reuse a complete source after interruption, never repeat network blindly."""
-        with self.locked() as db:
+        with self.worker() as db:
             manifest, settings, _ = self.context(db)
             row = self.file_row(db, index)
             if row['phase'] not in ('downloading', 'source_failed'):
@@ -416,7 +435,7 @@ class Task:
 
     def reset_incomplete_source(self, index):
         """Explicit local restart only; never allowed after a remote intent exists."""
-        with self.locked() as db:
+        with self.worker() as db:
             manifest, _, _ = self.context(db)
             row = self.file_row(db, index)
             if (row['phase'] not in ('downloading','source_failed')

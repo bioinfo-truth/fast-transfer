@@ -147,6 +147,7 @@ TASK_SUITES = (
     "test_task_delivery",
     "test_task_upload",
     "test_task_upload_process",
+    "test_task_worker",
     "test_task_retry",
     "test_task_inspect",
     "test_task_recovery",

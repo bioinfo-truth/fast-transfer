@@ -21,7 +21,7 @@ def inspect_commit(task, factory, account_sha256, proof_path, *, approved_task_s
             or type(proof['fs_id']) is not int or not 0<proof['fs_id']<2**63):
         fail('task_inspection_locator_invalid')
     control=TransferControl(deadline=time.monotonic()+timeout)
-    with task.locked() as db:
+    with task.worker() as db:
         manifest,settings,rows=task.context(db)
         spec=task.spec_digest(manifest,settings)
         if spec!=approved_task_spec_sha256:fail('task_upload_scope_invalid')
