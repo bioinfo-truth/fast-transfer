@@ -49,6 +49,14 @@ def identity(url):
     return hashlib.sha256(url.encode()).hexdigest()[:32]
 
 
+def sync_directory(path):
+    directory = os.open(path, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
 def save(path, data):
     require(not path.is_symlink(), "unsafe")
     fd, tmp = tempfile.mkstemp(dir=path.parent)
@@ -58,11 +66,7 @@ def save(path, data):
             out.flush()
             os.fsync(out.fileno())
         os.replace(tmp, path)
-        directory = os.open(path.parent, os.O_DIRECTORY | os.O_RDONLY)
-        try:
-            os.fsync(directory)
-        finally:
-            os.close(directory)
+        sync_directory(path.parent)
     finally:
         Path(tmp).unlink(missing_ok=True)
 

@@ -167,8 +167,7 @@ def check_parked_parts(d, parts):
         require(prefix_proof(d, parts) == window["audited_prefix"], "retained-binding")
 
 
-def verify_checkpoint(d, ask):
-    """Require a byte-level receipt from the last committed window."""
+def last_checkpoint(d):
     pos = d["pos"]
     require(d.get("windows") and len(d["windows"][-1]) == 4, "lost-checkpoint")
     start, length, digest, _ = d["windows"][-1]
@@ -182,7 +181,20 @@ def verify_checkpoint(d, ask):
         and re.fullmatch("[0-9a-f]{64}", digest),
         "lost-checkpoint",
     )
-    room = ask("space", meta=d["meta"], pos=start, checkpoint=dict(length=length, sha=digest))
+    return dict(start=start, length=length, sha=digest)
+
+
+def verify_checkpoint(d, ask):
+    """Require a byte-level receipt from the last committed window."""
+    pos = d["pos"]
+    previous = last_checkpoint(d)
+    digest = previous["sha"]
+    room = ask(
+        "space",
+        meta=d["meta"],
+        pos=previous["start"],
+        checkpoint=dict(length=previous["length"], sha=digest),
+    )
     require(
         type(room.get("offset")) is int
         and room["offset"] == pos
@@ -222,6 +234,22 @@ def reconcile_expiry(d, ask):
         d["pos"] = receipt["offset"]
     else:
         require(not old.get("received"), "lost-checkpoint")
+        if "suffix" in receipt:
+            suffix = receipt["suffix"]
+            require(
+                checkpoint and type(suffix) is int and 0 < suffix <= length,
+                "existing-part",
+            )
+            repaired = ask(
+                "recover-tail",
+                meta=d["meta"],
+                pos=pos,
+                suffix=suffix,
+                length=length,
+                sha=digest,
+                previous=last_checkpoint(d) if pos else None,
+            )
+            require(repaired.get("offset") == pos, "lost-checkpoint")
         if pos:
             verify_checkpoint(d, ask)
     d.pop("expired_window")

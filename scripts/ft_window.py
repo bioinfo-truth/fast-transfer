@@ -25,6 +25,7 @@ from ft_public_worker import (
     validate,
     require,
     save,
+    sync_directory,
     published,
     open_public,
     public_addresses,
@@ -239,7 +240,7 @@ def send(q, key):
         r.close()
 
 
-def checked_tail(path, state, pos, length, digest):
+def checked_tail(path, state, pos, length, digest, *, suffix=0):
     """Re-read the last committed window before acknowledging a lost reply."""
     end = pos + length
     chunks = state.get("chunks")
@@ -255,14 +256,77 @@ def checked_tail(path, state, pos, length, digest):
     sha = hashlib.sha256()
     with path.open("rb") as stream:
         info = os.fstat(stream.fileno())
-        require(info.st_size == end and info.st_nlink == 1, "lost-checkpoint")
+        require(info.st_size == end + suffix and info.st_nlink == 1, "lost-checkpoint")
         stream.seek(pos)
         while stream.tell() < end:
             data = stream.read(min(Mi, end - stream.tell()))
             require(data, "short-recheck")
             sha.update(data)
     require(sha.hexdigest() == digest, "transport-hash")
+    # A previous save may have renamed the journal but failed to sync
+    # this directory. Never authorize deletion from a visible rename alone.
+    sync_directory(path.parent)
     return digest
+
+
+def pending_write(info, pos, length, digest):
+    return dict(device=info.st_dev, inode=info.st_ino, pos=pos, length=length, sha=digest)
+
+
+def recover_tail(path, state, request):
+    """Release only the private, uncommitted suffix of this exact write."""
+    pos, length, digest = request["pos"], request["length"], request["sha"]
+    info = path.lstat()
+    suffix = info.st_size - pos
+    require(
+        stat.S_ISREG(info.st_mode)
+        and info.st_nlink == 1
+        and state["offset"] == pos
+        and 0 <= suffix == request["suffix"] <= length
+        and (suffix or request["op"] == "sink")
+        and state.get("pending") == pending_write(info, pos, length, digest),
+        "existing-part",
+    )
+    if pos:
+        previous = request.get("previous")
+        if request["op"] == "sink" and "previous" not in request:
+            # Older controllers can retry a live object with the receiver's
+            # own checkpoint. Expiry recovery always requires both journals.
+            require(state.get("chunks"), "lost-checkpoint")
+            size, sha = state["chunks"][-1]
+            previous = dict(start=pos - size, length=size, sha=sha)
+        require(
+            type(previous) is dict
+            and type(previous.get("start")) is int
+            and previous["start"] >= 0
+            and type(previous.get("length")) is int
+            and previous["length"] > 0
+            and previous["start"] + previous["length"] == pos,
+            "lost-checkpoint",
+        )
+        checked_tail(
+            path,
+            state,
+            previous["start"],
+            previous["length"],
+            previous["sha"],
+            suffix=suffix,
+        )
+    else:
+        require(not state.get("chunks") and not state.get("last"), "lost-checkpoint")
+    if not suffix:
+        return dict(offset=pos)
+    with path.open("r+b", buffering=0) as out:
+        current = os.fstat(out.fileno())
+        require(
+            os.path.samestat(info, current)
+            and current.st_nlink == 1
+            and current.st_size == info.st_size,
+            "existing-part",
+        )
+        out.truncate(pos)
+        os.fsync(out.fileno())
+    return dict(offset=pos)
 
 
 def sink(q, key, n):
@@ -338,13 +402,23 @@ def sink(q, key, n):
             if not dst.exists():
                 f.chmod(0o600)
                 os.link(str(f), str(dst))
+            # The destination and its parent must survive a restart before
+            # the staging name is removed. Repeat sync after a lost receipt.
+            sync_directory(folder)
+            sync_directory(deliveries)
             if f.exists() and f.samefile(dst):
                 f.unlink()
+            sync_directory(base)
             return receipt
         require(not dst.exists(), "destination-conflict")
+        if op == "recover-tail":
+            require(order.is_file() and f.is_file(), "lost-checkpoint")
+            return recover_tail(f, d, q)
         if op == "space":
             require(not f.exists() or order.exists(), "existing-part")
             reply = dict(space=room(base), offset=d["offset"], last=d.get("last"))
+            if d["offset"] == pos and f.exists() and f.stat().st_size > pos:
+                reply["suffix"] = f.stat().st_size - pos
             if "checkpoint" in q and d["offset"] != pos:
                 tail = q["checkpoint"]
                 reply["verified_tail"] = checked_tail(f, d, pos, tail["length"], tail["sha"])
@@ -367,12 +441,22 @@ def sink(q, key, n):
                 "existing-part",
             )
             require(sum(size for size, _ in d.get("chunks", [])) == pos, "offset")
-            if info.st_size > pos:
+            if "pending" in d:
+                recover_tail(f, d, dict(q, suffix=info.st_size - pos))
+            elif info.st_size > pos:
+                # An older receiver may lack the write intent. Only the
+                # live-object path supports these legacy journals.
+                if pos:
+                    last, digest = d["chunks"][-1]
+                    checked_tail(f, d, pos - last, last, digest, suffix=info.st_size - pos)
                 with f.open("r+b", buffering=0) as out:
                     out.truncate(pos)
                     os.fsync(out.fileno())
         require(room(base) >= length, "receiver-space")
-        disk_call("receiver-space", save, order, d)
+        if pos == 0:
+            disk_call("receiver-space", sync_directory, incoming)
+        if not order.exists():
+            disk_call("receiver-space", save, order, d)
         conn, path = endpoint(q["cap"], key)
         try:
             conn.request(
@@ -391,6 +475,11 @@ def sink(q, key, n):
             with disk_call(
                 "receiver-space", f.open, "r+b" if f.exists() else "xb", buffering=0
             ) as out:
+                info = os.fstat(out.fileno())
+                require(info.st_size == pos and info.st_nlink == 1, "existing-part")
+                d["pending"] = pending_write(info, pos, length, q["sha"])
+                disk_call("receiver-space", save, order, d)
+                before = order.read_bytes()
                 out.seek(pos)
                 try:
                     while out.tell() < end:
@@ -401,16 +490,32 @@ def sink(q, key, n):
                     disk_call("receiver-space", os.fsync, out.fileno())
                     require(sha.hexdigest() == q["sha"], "window-hash")
                 except Exception:
-                    # Once save() begins the rename may have committed. Keep
-                    # rollback strictly before that boundary.
                     out.truncate(pos)
                     os.fsync(out.fileno())
                     raise
-            d.update(offset=end, last=q["sha"])
-            d.setdefault("chunks", []).append([length, q["sha"]])
-            if m["size"] is None:
-                d["meta"]["size"] = end
-            save(order, d)
+                d.pop("pending")
+                d.update(offset=end, last=q["sha"])
+                d.setdefault("chunks", []).append([length, q["sha"]])
+                if m["size"] is None:
+                    d["meta"]["size"] = end
+                try:
+                    save(order, d)
+                except OSError as exc:
+                    # A failed directory sync can follow a successful rename.
+                    # Roll back only if the exact intent is still authoritative.
+                    if (
+                        exc.errno not in (errno.ENOSPC, errno.EDQUOT)
+                        or order.read_bytes() != before
+                    ):
+                        raise
+                    current = os.fstat(out.fileno())
+                    require(
+                        current.st_nlink == 1 and os.path.samestat(current, f.lstat()),
+                        "existing-part",
+                    )
+                    out.truncate(pos)
+                    os.fsync(out.fileno())
+                    raise InputProblem("receiver-space") from exc
             return dict(offset=end)
         finally:
             conn.close()
@@ -427,7 +532,7 @@ def main(q):
             return probe(q["url"], q["expected"])
         require(op == "send", "operation")
         return send(q, key)
-    require(Path.cwd() == ROOT and op in ("sink", "space", "finish"), "role")
+    require(Path.cwd() == ROOT and op in ("sink", "space", "finish", "recover-tail"), "role")
     return sink(q, key, n)
 
 

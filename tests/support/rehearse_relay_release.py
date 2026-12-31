@@ -307,6 +307,54 @@ print(result.testsRun)
             else:
                 self.assertEqual(json.loads(result.stdout)["offset"], 0)
 
+    def test_packaged_receiver_reopens_interrupted_window(self):
+        self.switch("candidate")
+        write = fixtures.worker.write_chunk
+
+        def interrupt(stream, data, directory, reason):
+            write(stream, data, directory, reason)
+            if reason == "receiver-space":
+                raise SystemExit(72)
+
+        with (
+            patch.object(fixtures.worker, "write_chunk", side_effect=interrupt),
+            self.assertRaises(SystemExit),
+        ):
+            self.submit(self.first)
+        state = json.loads((self.root / (self.job + ".json")).read_bytes())
+        part = self.root / "incoming" / ("r2-" + self.job) / "data.part"
+        self.assertEqual(part.stat().st_size, fixtures.dyn.Mi)
+        request = dict(url=self.first, pos=0, meta=state["meta"])
+
+        def call(op, *, source=False, **fields):
+            env = {"HOME": str(self.home), "FT_DELIVERY_ROOT": str(self.root)}
+            if source:
+                env["SSH_ORIGINAL_COMMAND"] = "window"
+            result = subprocess.run(
+                [sys.executable, "-ISB", self.current / "scripts/ft_window.py"],
+                cwd=self.root,
+                env=env,
+                input=json.dumps(dict(request, op=op, **fields)),
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(result.returncode, int(source), result.stdout + result.stderr)
+            return json.loads(result.stdout)
+
+        before = self.inventory()
+        reply = call("space")
+        self.assertEqual(reply["suffix"], fixtures.dyn.Mi)
+        fields = dict(
+            suffix=reply["suffix"], sha=state["window"]["sha"], length=state["window"]["length"]
+        )
+        self.assertEqual(call("recover-tail", source=True, **fields), {"error": "operation"})
+        self.assertEqual(self.inventory(), before)
+        self.assertEqual(call("recover-tail", **fields), {"offset": 0})
+        self.assertEqual(part.stat().st_size, 0)
+        self.assertNotIn("suffix", call("space"))
+        self.assertEqual(self.submit(self.first)["state"], "complete")
+
     def test_refuse_altered_payload(self):
         path = self.builds / "candidate/scripts/ft_window.py"
         original = path.read_bytes()

@@ -26,6 +26,7 @@ from ft_recovery import (
     release_after_failure,
     reconcile_expiry,
     verify_checkpoint,
+    last_checkpoint,
     source_retry,
     validate_resume,
 )
@@ -536,6 +537,7 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                     try:
                         ans = ask(
                             "sink",
+                            previous=last_checkpoint(d) if pos else None,
                             pos=pos,
                             meta=meta,
                             length=w["length"],
