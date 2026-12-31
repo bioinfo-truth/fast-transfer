@@ -94,6 +94,14 @@ cloud_verified才是此文件真实核验完成，test_cloud_verified不得交�
 
 重试参数三者互斥：readback-only、inspect-commit-proof、retry-unknown-part-once。不存在“所有错误自动循环重试”。每次失败记录时间、固定原因码、是否有未知意图、原进程是否终态及人工决策。
 
+### M1 候选版本的百度回读与发布验证
+
+[集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 在 [#5](https://github.com/bioinfo-truth/fast-transfer/issues/5) 和 [#4](https://github.com/bioinfo-truth/fast-transfer/issues/4) 中补充[合并后只读恢复](https://github.com/bioinfo-truth/fast-transfer/blob/fc5477b4e07769500b0f3a8f7eaed60431d4d5d2/docs/operator-runbook.md#合并后只读恢复)。合并已确认时，普通续跑和 `--readback-only` 都只发 GET。网盘剩余空间为零时仍可核对账户和目标对象，完整回读长度、MD5 与 SHA-256。合并结果未知仍须使用原对象定位信息单独核查。上传和重试仍检查容量、账户分片上限及内存。
+
+三条恢复路径都先核对任务、目录、原上传会话及服务端要求上传的分片回执。记录缺失或冲突时保留文件与账本，禁止另建会话沿用旧回执。服务端已跳过的分片无需补造回执。
+
+[#13 的发布演练](https://github.com/bioinfo-truth/fast-transfer/blob/fc5477b4e07769500b0f3a8f7eaed60431d4d5d2/docs/versioned-runtime.md#m1-候选版本的本机重建)可选生成独立的百度 Task 包。提交 `fc5477b` 在开发服务器通过 732 项禁网测试、27 项回环测试和 9 项发布演练。另从解包后的 Task 目录复跑 116 项禁网测试，已计入前述回归。两次独立构建的中转、操作员和 Task 包各自的 SHA-256 一致。测试使用固定 SDK 编码器和模拟云端，包含确认合并后强制终止进程并重启。未部署或验证真实百度账户权限。
+
 ## 6. 逐文件空间复用与最小交接
 
 一个文件真实cloud_verified且无未知后，可显式清理**该文件本地载荷**：
@@ -137,7 +145,7 @@ ft_run task_delivery --tasks-dir "$ft_tasks" "$ft_job" \
 
 ## 8. 保留、关单与试运行边界
 
-- 分享当前1天；过期不等于云端对象删除。重新建链先核对记录并由操作者明确决定，不自动重复。
+- 2026-11-15 更新：用户要求交付分享至少有效 3 天，新订单默认采用 7 天随机码分享。既有 1 天测试收据保持原值，不静默改写历史；过期不等于云端对象删除。更换分享先核对既有记录，并以新的请求／意图记录新链接，避免重放旧创建意图。
 - 已核验本地载荷可按第6步释放；原样例、恢复调查证据和全部收据默认保留，不由清理命令递归删除。
 - 云端当前不自动删除。队列记录实际保留约定和复核日期；没有约定就不承诺永久保存/商业SLA。配额不足拒绝新任务，云端删除须另行针对精确对象决定。
 - 关单核对manifest范围、每文件大小/内容摘要、一次分享结果、本人领取反馈、pending/confirmed历史及资源/人工介入记录；测试/模拟成功不能冒充交付。
