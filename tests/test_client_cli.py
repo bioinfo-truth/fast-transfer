@@ -196,6 +196,6 @@ class ClientTests(unittest.TestCase):
         with zipfile.ZipFile(app) as archive:
             self.assertEqual(set(archive.namelist()), {'__main__.py', *(
                 f'fast_transfer/{name}.py' for name in
-                ('__init__', 'cli', 'client', 'dashboard', 'tui', 'intake', 'space', 'download', 'safe_http'))})
+                ('__init__', 'cli', 'client', 'local_jobs', 'dashboard', 'tui', 'intake', 'space', 'download', 'safe_http'))})
         result = subprocess.check_output([sys.executable, '-ISB', app, 'check', EXAMPLE, '--json'], cwd=self.root)
         self.assertEqual(json.loads(result)['status'], 'accepted')
