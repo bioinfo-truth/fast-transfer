@@ -437,3 +437,9 @@ GTDB R232 生产验收的 12 个官方分卷均已经百度网盘写入 NAS，�
 [ENA 的下载说明](https://ena-docs.readthedocs.io/en/latest/retrieval/file-download.html)列出了通过浏览器下载的方式。对本次故障文件，EBI 的 `fastq_ftp` 和 `fastq_galaxy` 指向相同的 `ftp.sra.ebi.ac.uk` 主机与文件路径。普通 HTTP 入口不依赖 Aspera，也没有提供独立镜像。
 
 开发机仅发出 HEAD 请求，未读取文件内容。HTTP 返回 200，长度与清单一致。携带 ETag 和断点处单字节范围的 HEAD 返回 206，偏移和总长度均匹配。同一主机的 HTTPS 在两次 TLS 握手中提前断开。这些结果只说明该开发机当时的响应，不能证明海外节点能持续读取。现有[公开链接校验](https://github.com/bioinfo-truth/fast-transfer/blob/f0801dd48395b86109ff451a0012116e04ba1db6/fast_transfer/intake.py)要求 HTTPS，订单身份也绑定 URL。保留原路由和断点，不自动降级至明文 HTTP。
+
+### 分页清单与中断后的额度释放
+
+- [M1 集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 的[清理与恢复操作说明](https://github.com/bioinfo-truth/fast-transfer/blob/2429301430a14caed203775ef7a8cba7bb4fb2bd/docs/relay-operations.md#分页清单与中断后的额度释放)覆盖 [#10](https://github.com/bioinfo-truth/fast-transfer/issues/10)、[#12](https://github.com/bioinfo-truth/fast-transfer/issues/12) 和 [#11](https://github.com/bioinfo-truth/fast-transfer/issues/11)。对象与未完成上传分别翻页，账户按请求扣减。分页中断时废弃不完整的全局清单，已知订单可独立核查原键。单笔日志损坏时报告复核，其他订单继续清理。
+- 窗口已关闭或空上传已取消，若在释放执行名额前进程退出，按该订单最后活动时间计算保留期，其他任务写账不会延长等待。期满后复核断点或取消记录，确认原键已空才释放名额。清理回执与容量记账之间中断时也要重新检查，迟到的对象和上传保留待查。
+- 提交 `2429301` 在开发服务器通过 750 项禁网测试（含 226 项中转回归）、27 项回环测试和 9 项演练。另用解包后的中转程序、boto3 1.40.0 和 botocore 1.40.76 通过 3 项禁网测试，发送前返回模拟 XML。中转、操作员和 Task 三个包独立重建后 SHA-256 分别一致。三天过期场景使用模拟时钟，未验证云端自然到期，未部署。
