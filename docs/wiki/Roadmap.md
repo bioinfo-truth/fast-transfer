@@ -1,5 +1,7 @@
 # 路线图与决策
 
+[首版产品需求与待确认事项](https://github.com/bioinfo-truth/fast-transfer/wiki/First-Release)汇总了三类下载任务、首发范围、验收建议和待确认的决策。
+
 ## 科研下载客户端首版
 
 首版计划支持按编号下载公开测序数据，通过公开链接加速下载科研文件，以及一键下载、安装和更新生信数据库。三类任务按需复用已有云端代下载和交付能力。详见[首版范围与验收边界](https://github.com/bioinfo-truth/fast-transfer/wiki/Product-and-Architecture#科研下载客户端首版范围)。

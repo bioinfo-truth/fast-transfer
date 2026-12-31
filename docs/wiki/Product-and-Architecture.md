@@ -1,5 +1,7 @@
 # 产品与架构
 
+[首版产品需求与待确认事项](https://github.com/bioinfo-truth/fast-transfer/wiki/First-Release)汇总了三类下载任务、首发范围、验收建议和待确认的决策。
+
 ## 产品定位与收费探索（2026-12-30）
 
 **已确认的方向**是面向科研用户的增强型数据下载与交付工具，以 [Polariseq](https://gitee.com/xsx567/polariseq) 为产品参考，兼顾快速部署和 TB 级交付目标。先明确用户如何选择数据、确认文件范围、获取并核验结果。数据交付方式已确定为六类。是否采用 Rust、是否复用上游代码以及各数据库的接入顺序仍待确认。[现有命令行客户端](https://github.com/bioinfo-truth/fast-transfer/wiki/Command-Line-Client)的验证范围单独记录。
