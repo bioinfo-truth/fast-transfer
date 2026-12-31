@@ -6,7 +6,6 @@ backend. A manifest or a saved receipt is never an authentication grant.
 import argparse
 import contextlib
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -96,6 +95,23 @@ def read_json(raw):
                           parse_constant=lambda _: fail('task_record_invalid'))
     except (ValueError, TypeError):
         fail('task_record_invalid')
+
+
+def _has_retry_receipt(attempt, part, part_bytes):
+    """Cheap advisory check only. Actual recovery revalidates the session and source."""
+    if attempt['outcome'] != 'confirmed':
+        return False
+    try:
+        intent = read_json(attempt['intent'])
+        receipt = read_json(attempt['receipt'])
+    except (InputProblem, RecursionError):
+        return False
+    return (type(intent) is dict and type(intent.get('retry_binding_sha256')) is str
+            and re.fullmatch('[0-9a-f]{64}', intent['retry_binding_sha256'])
+            and type(receipt) is dict and set(receipt) == {'part', 'bytes', 'md5'}
+            and type(receipt['part']) is int and receipt['part'] == part
+            and type(receipt['bytes']) is int and receipt['bytes'] == part_bytes
+            and type(receipt['md5']) is str and re.fullmatch('[0-9a-f]{32}', receipt['md5']))
 
 
 class Task:
@@ -244,12 +260,16 @@ class Task:
                 elif op['operation'] == 'part':
                     manifest, _, _ = self.context(db)
                     count = (manifest['files'][op['idx']]['size']+settings['part_bytes']-1)//settings['part_bytes']
-                    attempted = False
+                    attempt = None
                     if db.execute("SELECT 1 FROM sqlite_master WHERE name='part_retry_attempts' AND type='table'").fetchone():
-                        attempted = db.execute('SELECT 1 FROM part_retry_attempts WHERE idx=? AND part=?',
-                                               (op['idx'],op['part'])).fetchone() is not None
-                    if op['part'] < count-1 and not attempted:
-                        result['action'] = 'review_one_time_part_retry'
+                        attempt = db.execute('SELECT * FROM part_retry_attempts WHERE idx=? AND part=?',
+                                             (op['idx'],op['part'])).fetchone()
+                    if op['part'] < count-1:
+                        if attempt is None:
+                            result['action'] = 'review_one_time_part_retry'
+                        elif (rows[op['idx']]['phase'] == 'uploading'
+                              and _has_retry_receipt(attempt, op['part'], settings['part_bytes'])):
+                            result['action'] = 'recover_part_receipt'
             return result
         if delivered:
             result['action'] = 'delivery_recorded'; return result
@@ -458,7 +478,7 @@ class Task:
             fail('task_operation_receipt_invalid')
         with self._using_db(_db) as db:
             manifest, settings, _ = self.context(db)
-            row = self.file_row(db, index)
+            self.file_row(db, index)
             entry = manifest['files'][index]
             directory = '/apps/'+settings['app_name']+'/mvp-validation/'+self.job_id
             target = directory+'/'+entry['name']
@@ -488,7 +508,7 @@ class Task:
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='Private MVP tasks; source stage only, no cloud calls.')
+    parser = argparse.ArgumentParser(description='Private MVP tasks, source downloads and local recovery. No cloud API calls.')
     parser.add_argument('--tasks-dir', type=Path, required=True)
     sub = parser.add_subparsers(dest='command', required=True)
     create = sub.add_parser('create');create.add_argument('manifest', type=Path)
@@ -500,6 +520,12 @@ def main(argv=None):
             command.add_argument('--timeout', type=float, default=1800)
         if name in ('recover-source','restart-incomplete-source'):
             command.add_argument('--index', type=int, required=True)
+    recover = sub.add_parser('recover-part-receipt', help='Apply one confirmed retry receipt locally without network access.')
+    recover.add_argument('job_id')
+    recover.add_argument('--index', type=int, required=True)
+    recover.add_argument('--part', type=int, required=True)
+    recover.add_argument('--approved-task-sha256', required=True)
+    recover.add_argument('--expected-account-sha256', required=True)
     args = parser.parse_args(argv)
     samples = None
     try:
@@ -514,9 +540,15 @@ def main(argv=None):
                 with ResourceSamples(task.root) as samples:
                     result = task.next_source(timeout=args.timeout)
                 result['resource_samples'] = samples.summary()
+            elif args.command == 'recover-part-receipt':
+                from .task_retry import recover_part_receipt
+                result = recover_part_receipt(task, args.index, args.expected_account_sha256, args.part,
+                                              approved_task_spec_sha256=args.approved_task_sha256)
             elif args.command == 'recover-source':result = task.recover_source(args.index)
             else:result = task.reset_incomplete_source(args.index)
         print(json.dumps(result, sort_keys=True));return 0
+    except StageFailure as exc:
+        print(json.dumps({'status':'manual_review','reason':safe_reason(exc.code)}));return 2
     except InputProblem as exc:
         print(json.dumps({'status':exc.status,'reason':exc.code,
                           'resource_samples':samples.summary() if samples is not None else None}));return 2

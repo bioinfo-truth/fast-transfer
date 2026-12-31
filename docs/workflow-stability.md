@@ -39,7 +39,8 @@
 | readback_only | 原上传参数加 `--readback-only`，必须有合并确认回执且拒绝写请求 |
 | inspect_commit_proof | 唯一未知commit，原参数加 `--inspect-commit-proof` 和精确定位文件；不重复合并 |
 | review_one_time_part_retry | 仅提示人工审议：唯一未知非最终片且尚无尝试记录；明确允许后才能使用 `--retry-unknown-part-once`，失败耗用次数不重置 |
-| manual_review | 目录/预上传未知、多个未知、最终片未知、已耗用有限重试或人工阶段；不自动改错误码/清unknown |
+| recover_part_receipt | 唯一未知的非最终片已有确认的重试回执。按[本机补记说明](mvp-task-upload.md#已确认重试回执的本机补记)复核并运行 `task recover-part-receipt`，不会重传或重置尝试次数 |
+| manual_review | 目录/预上传未知、多个未知、最终片未知、已耗用有限重试且无可补记回执，或人工阶段；不自动改错误码/清unknown |
 | synthetic_only | 合成记录不能交付或晋升真实核验 |
 | export_or_check_handoff | 所有文件阶段为真实核验/清理且绑定官方后端；使用 `task_handoff --output` 的原有入口核查/导出，导出器仍独立检查全部核验收据。任务不存导出事件，因此不能推断已交接、已分享 |
 | await_recipient / review_recipient_failure | 已关联pending/failed观察，等待领取或人工调查；不自动重新分享。经私有 `delivery record` 追加观察，再用 `task_delivery --receipt --receipt-sha256` 关联原任务 |

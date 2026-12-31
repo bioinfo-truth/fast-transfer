@@ -81,3 +81,17 @@ python3 -m fast_transfer.task_upload --tasks-dir /PRIVATE/TASKS JOB_ID \
 
 
 显式`--readback-only`与inspect/一次分片重试互斥。在读取凭据或factory前要求当前文件已有确认commit；运行时真实HTTP强制拒绝写请求。适用于合并已确认、完整读取失败后的恢复，不会消费新的写入意图。普通上传默认行为不变；完整操作路径见[操作手册](operator-runbook.md)。
+
+### 已确认重试回执的本机补记
+
+一次性重试的确认回执先写入重试记录，再更新任务进度。两次写入之间若进程退出或磁盘预算不足，`task show` 可能提示 `recover_part_receipt`。先检查磁盘空间，保留原任务目录、源文件和账本。从原审批记录核对任务及账户摘要。文件序号和分片序号均从 0 开始。
+
+```sh
+python3 -ISB "$RELEASE/launcher.py" task --tasks-dir "$TASKS_DIR" \
+  recover-part-receipt "$JOB_ID" --index "$INDEX" --part "$PART" \
+  --approved-task-sha256 "$SPEC" --expected-account-sha256 "$ACCOUNT"
+```
+
+命令在任务锁内重读整个源文件，核对长度、双摘要、分片 MD5、原未知记录、重试请求摘要、账户及原上传会话。仅允许上传阶段、尚未合并、唯一未知为该非最终片的任务。诊断提示只做初筛。证据冲突、旧记录缺少会话绑定或重试结果未知时，保留原记录，转人工核查。绑定摘要用于发现记录不一致，依赖受保护的本地账本。
+
+成功返回 `part_receipt_recovered`，保留原未知快照和一次性重试记录。若本地成功响应丢失，在仍处于上传阶段、未开始合并且无其他未知操作时重复同一命令，可得到 `already_applied=true`。补记无需令牌，不发送网络请求，不增加重试次数。随后重新检查 `task show`，按原审批流程单独续传。完整合并、回读核验和交付仍须各自完成。

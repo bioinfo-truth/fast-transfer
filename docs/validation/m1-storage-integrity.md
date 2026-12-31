@@ -53,3 +53,16 @@ env -i PATH=/usr/bin:/bin /usr/bin/python3 -ISB tests/support/run_workflow_isola
 内部保守策略按账号等级分别采用十进制 4 / 10 / 20 GB 单文件和 4 / 16 / 32 MB 实际分片上限。4 MiB 超过 4 MB，最低档会拒绝超过 4,000,000 字节的默认分片。没有验证平台当前权限或上限。原会话重试前也复核余额，余额不足不消耗一次重试机会。
 
 历史真实文件报告见[小文件](../protein-pilot-2026-11-11.md)和[大文件](../mouse-pilot-2026-11-11.md)。原生元数据 MD5 可能不同，交付仍要求完整回读核验。
+
+### 百度一次性重试与本地进度写入中断（#4、#5、#13）
+
+在具备项目固定 SDK 编码器的本机执行以下隔离测试。
+
+```sh
+env -i PATH=/usr/bin:/bin /usr/bin/python3 -ISB tests/support/run_workflow_isolated.py \
+  test_task_retry test_task_upload_process test_task_recovery
+```
+
+26 项通过。使用合成网盘，在子进程收到重试确认并持久化后、更新任务进度前发送 SIGKILL。新进程连续两次[补记回执](../mvp-task-upload.md#已确认重试回执的本机补记)，远端模拟状态没有变化。恢复后首片共发送两次（原请求和一次重试），尾片、合并、完整回读各一次。若在重试结果落盘前终止进程，任务保留未知状态并转人工核查。
+
+另注入磁盘预算拒绝，核对恢复前后的重试记录完全一致。替换会话、修改同长度源文件、变更账户或审批摘要、缺少绑定、回执错片或损坏均拒绝补记。未填满真实磁盘，未访问真实网盘，未部署。

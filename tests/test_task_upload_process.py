@@ -135,3 +135,58 @@ class UploadProcessTests(unittest.TestCase):
         cloud = self.finish()
         self.assertEqual(cloud.events, events + ['readback'])
         self.assertEqual(self.task.view()['files'][0]['phase'], 'test_cloud_verified')
+
+    def interrupted_retry(self, checkpoint):
+        self.data = {'fixture.fna': b'A' * (4 * 1024**2) + b'G' * 123}
+        self.configure()
+        self.prepare()
+        save_cloud(self.cloud, self.snapshot)
+        self.kill_at('unknown-part')
+        self.assertEqual(self.task.view()['recovery']['action'], 'review_one_time_part_retry')
+        self.kill_at(checkpoint)
+        cloud = load_cloud(self.snapshot)
+        self.assertEqual(cloud.events.count('part:0'), 2)
+        self.assertNotIn('commit', cloud.events)
+        self.assertEqual(self.task.view()['unknown_operations'], 1)
+
+    def recover_retry(self, code=0):
+        root = Path(__file__).resolve().parents[1]
+        launcher = root / 'launcher.py'
+        # Exercise the actual isolated launcher when retesting a release.
+        entry = [str(launcher), 'task'] if launcher.is_file() else [
+            '-c', 'import runpy,sys;sys.path.insert(0,sys.argv.pop(1));'
+                  'runpy.run_module("fast_transfer.task",run_name="__main__")', str(root)]
+        before = self.snapshot.read_bytes()
+        process = subprocess.run([
+            sys.executable, '-ISB', *entry, '--tasks-dir', str(self.root),
+            'recover-part-receipt', self.task.job_id, '--index', '0', '--part', '0',
+            '--expected-account-sha256', fixture.ACCOUNT,
+            '--approved-task-sha256', self.task.view()['task_spec_sha256']],
+            capture_output=True, text=True, cwd=self.root, env={}, timeout=20)
+        self.assertEqual(process.returncode, code, process.stdout + process.stderr)
+        self.assertEqual(before, self.snapshot.read_bytes())
+        self.assertNotIn(fixture.ACCOUNT, process.stdout)
+        return json.loads(process.stdout)
+
+    def test_kill_after_confirmed_retry_recover_locally_then_resume_once(self):
+        self.interrupted_retry('confirmed-retry')
+        self.assertEqual(self.task.view()['recovery']['action'], 'recover_part_receipt')
+        for repeated in (False, True):
+            result = self.recover_retry()
+            self.assertEqual(result['status'], 'part_receipt_recovered')
+            self.assertEqual(result['already_applied'], repeated)
+            self.assertFalse(result['cloud_verified'] or result['delivered'] or result['remote_requests'])
+        self.assertEqual(self.task.view()['recovery']['action'], 'resume_upload')
+        cloud = self.finish()
+        for op, expected in [('directory',1), ('precreate',1), ('part:0',2),
+                             ('part:1',1), ('commit',1), ('readback',1)]:
+            self.assertEqual(cloud.events.count(op), expected, cloud.events)
+        self.assertEqual(self.task.view()['files'][0]['phase'], 'test_cloud_verified')
+
+    def test_kill_during_retry_without_receipt_never_replays(self):
+        self.interrupted_retry('unknown-retry')
+        self.assertEqual(self.task.view()['recovery']['action'], 'manual_review')
+        result = self.recover_retry(code=2)
+        self.assertEqual(result['reason'], 'task_retry_receipt_unproven')
+        self.assertEqual(self.task.view()['unknown_operations'], 1)
+        self.assertEqual(load_cloud(self.snapshot).events.count('part:0'), 2)
