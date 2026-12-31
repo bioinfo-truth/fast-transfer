@@ -145,12 +145,20 @@ class Pool(unittest.TestCase):
                 return dict(offset=0, space=10**9)
             return dict(error="ConnectionRefusedError")
 
-        d = dict(n=self.ids[1], url=self.urls[1])
+        d = dict(n=self.ids[1], url=self.urls[1], history=[], event="new", route="r2")
+
+        def log(event):
+            d["event"] = event
+            d["history"].append([event, time.time()])
+            cli.save(self.b / (d["n"] + ".json"), d)
+
         with (
             patch.object(time, "sleep"),
             self.assertRaisesRegex(InputProblem, "ConnectionRefusedError"),
         ):
-            dyn.run(d, lambda e: None, rpc, lambda: (cloud, "bucket"), Missing)
+            dyn.run(d, log, rpc, lambda: (cloud, "bucket"), Missing)
+        self.assertEqual(d["history"][-2][0], "abort-requested")
+        self.assertEqual(d["abort_release"]["upload"], "owned")
         self.assertNotIn("window", d)
         self.assertIsNone(dyn.Budget(self.ids[0]).d["active"])
         cloud.abort_multipart_upload.assert_called_once()

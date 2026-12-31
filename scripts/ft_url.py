@@ -184,7 +184,9 @@ def transfer(url, expected, mode, *, cut=False, publisher_md5=None, claim=None):
         from ft_dynamic import Budget, run
 
         if d["event"] != "received":
-            if d.get("failure"):
+            # An explicit re-entry may still check an outstanding abort after
+            # a source rejection. The controller preserves the original hold.
+            if d.get("failure") and d.get("event") != "abort-requested":
                 raise InputProblem(d["failure"]["reason"])
             Budget(n, mode == "owner", claim)
             from ft206_relay import client, ClientError

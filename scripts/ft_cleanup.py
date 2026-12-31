@@ -19,11 +19,13 @@ from ft_recovery import (
     checked_parts,
     creation_interval,
     check_parked_parts,
+    check_abort_release,
+    check_abort_request,
     check_retained_window,
     closed_windows_proof,
     check_window_owner,
 )
-from ft_dynamic import B, check_window_object, require_period, finish_pending_park
+from ft_dynamic import B, check_window_object, require_period, finish_pending_release
 
 DAY = 86400
 PREFIX = "ft206-validation/dynamic-"
@@ -203,6 +205,10 @@ def reconcile(s, b, key, window, now, ttl, *, journal=None, parked=False):
     # unbound generations for review and the separately configured lifecycle.
     if not window or not re.fullmatch(r"[a-f0-9]{32}", window.get("nonce") or ""):
         return "unbound"
+    if window.get("aborting") or (journal and journal.get("event") == "abort-requested"):
+        # An earlier abort may have lost its reply. Never issue a second one
+        # or delete a late object based on an empty-upload intent.
+        return "unbound"
     item = rows[0]
     if "UploadId" in item:
         stamp = item.get("Initiated")
@@ -270,10 +276,14 @@ def clean(base, n, keys, now, get, *, inventory_complete=False, reserved=None):
                 and d["pos"] >= 0,
                 "binding",
             )
+        if d.get("event") == "abort-requested" or (w and w.get("aborting")):
+            check_abort_request(d, grant)
         if release:
             check_window_owner(d, grant)
+            if "abort_release" in d:
+                check_abort_release(d, grant, timer=True)
         if release and w and "park_intent" in w:
-            grant = finish_pending_park(base, n, d)
+            grant = finish_pending_release(base, n, d)
             release = False
         if release and d.get("event") == "window-closed":
             closed_windows_proof(d, grant)
@@ -303,8 +313,17 @@ def clean(base, n, keys, now, get, *, inventory_complete=False, reserved=None):
             # inventory debit and unrelated approval rewrites the shared ledger.
             event, at = d["history"][-1]
             require(event == d.get("event"), "missing-checkpoint")
-            if now - max(path.stat().st_mtime, at) < retention:
+            receipt = d.get("abort_release", {})
+            key = PREFIX + n + "-" + str(d["pos"]) + ".bin"
+            if now - max(path.stat().st_mtime, at) < retention and not (
+                receipt and (key in keys or "recheck" in receipt)
+            ):
                 return
+            # A later inventory can supersede the original absence receipt.
+            # Fence local repair before a fresh lookup, even if it fails.
+            if receipt and "recheck" not in receipt and (key in keys or not inventory_complete):
+                receipt["recheck"] = True
+                save(path, d)
             if event == "window-closed":
                 offset = d["windows"][-1][0]
             else:

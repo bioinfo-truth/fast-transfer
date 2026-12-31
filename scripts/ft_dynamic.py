@@ -24,6 +24,8 @@ from ft_recovery import (
     park_window,
     commit_park,
     confirm_empty_abort,
+    check_abort_release,
+    check_abort_request,
     part_inventory,
     prefix_length,
     check_parked_parts,
@@ -192,7 +194,7 @@ class Budget:
         self.snapshot = self.path.read_bytes()
 
 
-def finish_pending_park(base, n, d):
+def finish_pending_release(base, n, d):
     """Requires window.lock and the active order lock. Never contact either peer."""
     require(
         d.get("n") == n == identity(d["url"])
@@ -203,12 +205,18 @@ def finish_pending_park(base, n, d):
         "retained-binding",
     )
     budget = Budget(n, claim=d.get("approval"), base=base)
-    commit_park(d, budget)
+    if "abort_release" in d:
+        check_abort_release(d, budget.d)
+        require(budget.scoped_size in (None, d["meta"]["size"]), "manifest-length")
+        budget.d["active"] = None
+        budget.spend()
+    else:
+        commit_park(d, budget)
     return budget.d
 
 
-def recover_pending_park(requester, claim):
-    """A scheduler may repair a confirmed pause before retrying a busy admission."""
+def recover_pending_release(requester, claim):
+    """A scheduler may repair a confirmed release before retrying a busy admission."""
     try:
         guard = B / "window.lock"
         require(not guard.is_symlink() and guard.is_file(), "unsafe")
@@ -229,9 +237,9 @@ def recover_pending_park(requester, claim):
                 fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 require(not path.is_symlink() and path.is_file(), "unsafe")
                 d = json.loads(path.read_bytes())
-                if "park_intent" not in d.get("window", {}):
+                if "park_intent" not in d.get("window", {}) and "abort_release" not in d:
                     return False
-                finish_pending_park(B, n, d)
+                finish_pending_release(B, n, d)
                 return True
     except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
         # Keep the owner's private details out of another project's response.
@@ -274,15 +282,17 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                     require(d.get(field) in (None, budget.entry[key]), "checksum-conflict")
                     d[field] = budget.entry[key]
         check_window_owner(d, budget.d)
-        if budget.d.get("active") == n and "park_intent" in d.get("window", {}):
-            finish_pending_park(B, n, d)
+        if budget.d.get("active") == n and (
+            "park_intent" in d.get("window", {}) or "abort_release" in d
+        ):
+            finish_pending_release(B, n, d)
             budget = Budget(n, owner, claim)
         check_retry(d)
         final_proof = budget.check_start(d)
         proof = os.environ.get("FT_RESUME_PREFIX_PROOF")
         previous = d.get("window", {})
         if d.get("event") == "abort-requested":
-            require(previous.get("aborting") is True, "cleanup-unknown")
+            check_abort_request(d, budget.d)
         if d.get("event") == "parts-requested" and "inflight" not in previous:
             require(proof, "part-outcome-unknown")
         if proof:
@@ -446,8 +456,11 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
             w = d.setdefault("window", {})
             if w.get("aborting"):
                 confirm_empty_abort(d, log, budget, s, dict(k, UploadId=w["upload"]), head)
-                require(not d.get("failure"), "source-blocked")
+                if d.get("failure"):
+                    raise InputProblem(d["failure"]["reason"])
                 budget.check_start(d)
+                if pos:
+                    verify_checkpoint(d, ask)
                 continue
             obj = head()
             if n in retained:
@@ -473,6 +486,11 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                 )
                 budget.check(9, 6)
                 require(budget.d["end"] - time.time() > 1800, "reservation-ending")
+                # Retire the prior absence receipt before reserving a new nonce,
+                # including a crash between the ledger and create-intent writes.
+                if "abort_release" in d:
+                    d.pop("abort_release")
+                    save(B / (n + ".json"), {k: v for k, v in d.items() if k != "window"})
                 w["nonce"] = secrets.token_hex(16)
                 budget.d.update(active=n, window_nonce=w["nonce"])
                 budget.spend()
@@ -778,6 +796,12 @@ def reservation_status(n, owner=False, claim=None):
                 check_window_owner(d, row)
                 if row.get("active") == n and "park_intent" in d.get("window", {}):
                     return dict(result, reason="park-release-pending", recovery="wait-for-cleanup")
+                if row.get("active") == n and "abort_release" in d:
+                    check_abort_release(d, row)
+                    return dict(result, reason="abort-release-pending", recovery="wait-for-cleanup")
+                if d.get("event") == "abort-requested":
+                    result["failure"] = "reconciliation-required"
+                    raise InputProblem("cleanup-unknown")
                 if d.get("failure"):
                     result["failure"] = d["failure"]["category"]
                     raise InputProblem(d["failure"]["reason"])
@@ -815,7 +839,9 @@ def reservation_status(n, owner=False, claim=None):
         result["reason"] = exc.code
         if exc.code == "reservation-busy":
             result["recovery"] = "wait-for-slot-or-reconcile-active-window"
-        elif exc.code in UNCERTAIN.values() or exc.code in ("lost-checkpoint", "retained-binding"):
+        elif exc.code in UNCERTAIN.values() or exc.code in (
+            "lost-checkpoint", "retained-binding", "abort-binding",
+        ):
             result["recovery"] = "reconcile-object-and-upload"
         elif exc.code == "cleanup-release-pending":
             result["recovery"] = "wait-for-cleanup"

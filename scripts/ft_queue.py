@@ -37,6 +37,8 @@ def ready(job, record, *, claim=None):
         return "binding"
     if record.get("route") == "direct":
         return "direct-paused"
+    if record.get("event") == "abort-requested":
+        return "cleanup-unknown"
     if record.get("failure"):
         failure = record["failure"]
         reason = failure.get("reason") if isinstance(failure, dict) else None
@@ -52,8 +54,8 @@ def ready(job, record, *, claim=None):
 
 def dispatch_ready(job, record, *, claim=None):
     reason = ready(job, record, claim=claim)
-    if reason in ("reservation-busy", "park-release-pending") and ft_dynamic.recover_pending_park(
-        job, claim
+    if reason in ("reservation-busy", "park-release-pending", "abort-release-pending") and (
+        ft_dynamic.recover_pending_release(job, claim)
     ):
         return ready(job, record, claim=claim)
     return reason

@@ -493,7 +493,9 @@ def release_after_failure(d, log, budget, s, up, head, length, step, *, inventor
         # Journal the intent before a potentially lost abort response. Never
         # replay this abort or assume an absent handle based on an exception.
         w["aborting"] = True
+        w["abort_proof"] = abort_proof(d, w["nonce"], w["upload"])
         log("abort-requested")
+        check_abort_request(d, budget.d)
         try:
             s.abort_multipart_upload(**up)
         except Exception as exc:
@@ -501,17 +503,78 @@ def release_after_failure(d, log, budget, s, up, head, length, step, *, inventor
         confirm_empty_abort(d, log, budget, s, up, head)
 
 
-def confirm_empty_abort(d, log, budget, s, up, head):
-    window = d["window"]
+def abort_proof(d, nonce, upload, request=None):
+    """Bind the two absence checks to the specific empty upload and source stop."""
+    data = [
+        d["n"], nonce, upload, request, d.get("approval"), d["meta"], d["spec"],
+        d["pos"], d.get("windows"), d.get("retry"), d.get("failure"),
+    ]
+    return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def check_abort_release(d, grant, *, timer=False):
+    """Requires both locks for a release. A request alone is never a receipt."""
+    receipt = d.get("abort_release")
+    event = "source-blocked" if d.get("failure") else "source-backoff"
+    history = d.get("history", [])
     require(
-        window.get("aborting") is True
-        and window["upload"] == up["UploadId"]
-        and not window.get("seen")
-        and not window.get("inflight")
-        and "parts" not in window
-        and budget.d.get("active") == d["n"],
+        isinstance(receipt, dict)
+        and d.get("event") == event
+        and (d.get("failure") or d.get("retry"))
+        and len(history) >= 2
+        and history[-1][0] == event
+        and history[-2][0] == "abort-requested"
+        and "window" not in d and "expired_window" not in d and "record" not in d
+        and grant.get("active") == d["n"]
+        and d["n"] not in grant.get("retained", {})
+        and type(receipt.get("upload")) is str and receipt["upload"]
+        and type(receipt.get("nonce")) is str
+        and re.fullmatch("[a-f0-9]{32}", receipt["nonce"])
+        and receipt["nonce"] == grant.get("window_nonce")
+        and receipt.get("proof") == abort_proof(
+            d, receipt["nonce"], receipt["upload"], history[-2]
+        ),
         "abort-binding",
     )
+    check_abort_offset(d)
+    require(timer or "recheck" not in receipt, "cleanup-release-pending")
+
+
+def check_abort_offset(d):
+    require(type(d.get("pos")) is int and 0 <= d["pos"] < d["meta"]["size"], "abort-binding")
+    if d["pos"]:
+        windows_digest(d.get("windows"), d["pos"], controller=True)
+    else:
+        require(not d.get("windows"), "lost-checkpoint")
+
+
+def check_abort_request(d, grant):
+    """An old intent may be rechecked, but cannot authorize another mutation."""
+    window = d.get("window", {})
+    require(
+        d.get("event") == "abort-requested"
+        and d.get("history")
+        and d["history"][-1][0] == "abort-requested"
+        and window.get("aborting") is True
+        and type(window.get("upload")) is str and window["upload"]
+        and not window.get("seen")
+        and "inflight" not in window and "parts" not in window
+        and not ({"expired_window", "record", "abort_release"} & d.keys())
+        and d["n"] not in grant.get("retained", {})
+        and grant.get("active") == d["n"]
+        and ("abort_proof" not in window or window["abort_proof"] == abort_proof(
+            d, window["nonce"], window["upload"]
+        )),
+        "abort-binding",
+    )
+    check_window_owner(d, grant)
+    check_abort_offset(d)
+
+
+def confirm_empty_abort(d, log, budget, s, up, head):
+    check_abort_request(d, budget.d)
+    window = d["window"]
+    require(window["upload"] == up["UploadId"], "abort-binding")
     budget.spend(a=1)
     remains = s.list_multipart_uploads(Bucket=up["Bucket"], Prefix=up["Key"])
     require(
@@ -525,6 +588,15 @@ def confirm_empty_abort(d, log, budget, s, up, head):
         and head() is None,
         "cleanup-unknown",
     )
+    # Only the current controller's nonce can support local crash recovery.
+    # Older ledgers still require the timer's fresh inventory after a crash.
+    if "window_nonce" in budget.d:
+        nonce, upload = window["nonce"], window["upload"]
+        require(budget.d["window_nonce"] == nonce, "abort-binding")
+        d["abort_release"] = dict(
+            nonce=nonce, upload=upload,
+            proof=abort_proof(d, nonce, upload, d["history"][-1]),
+        )
     d.pop("window")
     log("source-blocked" if d.get("failure") else "source-backoff")
     budget.d["active"] = None
