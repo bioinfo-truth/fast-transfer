@@ -263,7 +263,7 @@ def validate_resume(d, ask, seen):
     require(meta.get("tag") or meta.get("expected"), "source-validator-required")
     fresh = ask("probe", expected=d.get("expected"))
     require(all(fresh.get(k) == meta.get(k) for k in ("size", "tag", "expected")), "source-changed")
-    if pos and (window.get("audited_prefix") or window.get("audited_empty")):
+    if pos:
         room = verify_checkpoint(d, ask)
     else:
         room = ask("space", meta=meta, pos=pos)

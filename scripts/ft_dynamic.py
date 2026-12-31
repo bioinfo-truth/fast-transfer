@@ -9,7 +9,7 @@ import time
 import secrets
 from contextlib import nullcontext
 from pathlib import Path
-from ft_public_worker import identity, require, save, InputProblem
+from ft_public_worker import identity, require, save, InputProblem, windows_digest
 from ft_account import TIER, authorized, check_account, project_peak
 from ft_recovery import (
     COOLDOWN,
@@ -111,7 +111,7 @@ class Budget:
         self.scoped_size = self.d["scope"]["sizes"][n] if self.d.get("scope") else None
 
     def check_start(self, record):
-        """Check persisted window geometry and unscoped grants before any RPC."""
+        """Return the final window proof only when no storage work remains."""
         if "expired_window" in record or record.get("event") == "relay-expired":
             # The sweeper persists absence before it can release the ledger.
             # Never consume that checkpoint while the second write is pending.
@@ -120,6 +120,34 @@ class Budget:
                 "cleanup-release-pending",
             )
             require(record.get("expired_window") and not record.get("window"), "lost-checkpoint")
+        if "pos" in record and record["pos"] == record.get("meta", {}).get("size"):
+            # A lost final reply needs only a receiver recheck. Authorization,
+            # expiry and storage binding still apply, even at zero balance.
+            event = record.get("event")
+            history = record.get("history")
+            require(
+                record.get("route") == "r2"
+                and event in ("window-closed", "checkpoint-reconciled")
+                and type(history) is list
+                and history
+                and type(history[-1]) is list
+                and len(history[-1]) == 2
+                and history[-1][0] == event
+                and record.get("spec")
+                and not record.get("record")
+                and not record.get("window")
+                and "expired_window" not in record
+                and not record.get("failure")
+                and not record.get("retry")
+                and record["n"] not in self.d.get("retained", {})
+                and (not self.d.get("active") or event == "window-closed")
+                and type(record["meta"]["size"]) is int,
+                "lost-checkpoint",
+            )
+            require(
+                self.scoped_size is None or self.scoped_size == record["pos"], "manifest-length"
+            )
+            return windows_digest(record.get("windows"), record["pos"], controller=True)
         if self.d.get("active"):
             # A previous write may need read-only reconciliation or cleanup.
             # Charges and capability expiry are checked at each such operation.
@@ -133,8 +161,6 @@ class Budget:
                 "invalid-window",
             )
             remaining = size - pos
-            if not remaining:
-                return
             require(2 * width + 4 * Mi <= self.available, "peak-budget")
             count = (remaining + width - 1) // width
             self.check(count * 9 + 4, count * 7 + 4)
@@ -200,7 +226,7 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                     require(d.get(field) in (None, budget.entry[key]), "checksum-conflict")
                     d[field] = budget.entry[key]
         check_retry(d)
-        budget.check_start(d)
+        final_proof = budget.check_start(d)
         proof = os.environ.get("FT_RESUME_PREFIX_PROOF")
         previous = d.get("window", {})
         if d.get("event") == "abort-requested":
@@ -214,7 +240,6 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
             require(
                 d.get("window", {}).get("upload") and "parts" not in d["window"], "prefix-binding"
             )
-        s, bucket = client()
 
         def ask(op, **kw):
             reply = rpc(
@@ -233,7 +258,10 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
             "checkpoint-reconciled",
         ):
             require(d.get("meta") and d.get("spec") and "pos" in d, "lost-checkpoint")
+        storage = None
         if "meta" not in d:
+            # Validate storage configuration before any new source probe.
+            storage = client()
             while True:
                 try:
                     meta = ask("probe", expected=d.get("expected"))
@@ -266,7 +294,8 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
             if claim is not None
             else budget.d["peak"] + retained.get(n, {}).get("bytes", 0)
         )
-        require(spec["width"] * 2 + 4 * Mi <= available, "peak-budget")
+        if not final_proof:
+            require(spec["width"] * 2 + 4 * Mi <= available, "peak-budget")
         if budget.d.get("scope"):
             require(meta["size"] == budget.d["scope"]["sizes"][n], "manifest-length")
         if n in retained:
@@ -300,8 +329,7 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
             # The close receipt is durable before the separate ledger release.
             # The final window skips the loop, so repair this gap here.
             require(not previous and n not in retained and d.get("windows"), "lost-checkpoint")
-            start, length, _, _ = d["windows"][-1]
-            require(start + length == d["pos"] and length > 0, "lost-checkpoint")
+            last_checkpoint(d)
             budget.d["active"] = None
             budget.spend()
         if d.get("event") in ("object-bound", "window-verified"):
@@ -337,12 +365,16 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
         if "expired_window" in d:
             reconcile_expiry(d, ask)
             log("checkpoint-reconciled")
-        elif d.get("event") == "checkpoint-reconciled":
+        elif d.get("event") in ("checkpoint-reconciled", "window-closed") or (
+            d.get("event") == "source-backoff" and not previous
+        ):
             require(not previous, "lost-checkpoint")
-            # finish re-hashes the full file and tolerates a lost publish
-            # receipt. A space probe must never try to reopen a published file.
+            # Verify the last committed bytes before spending or writing again.
+            # A final reply may already have been published, so never reopen it.
             if 0 < d["pos"] < meta["size"]:
                 verify_checkpoint(d, ask)
+        if meta["size"] is None or d["pos"] < meta["size"]:
+            s, bucket = storage or client()
         while meta["size"] is None or d["pos"] < meta["size"]:
             pos = d["pos"]
             length = min(spec["width"], meta["size"] - pos) if meta["size"] else spec["width"]
@@ -425,7 +457,7 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                             d, log, budget, s, up, head, original_length, spec["step"]
                         )
 
-                    def hold_source(reason):
+                    def hold_transfer(reason):
                         d.pop("retry", None)
                         d["failure"] = dict(reason=reason, category=failure_class(reason))
                         log("source-blocked")
@@ -435,8 +467,14 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                         try:
                             validate_resume(d, ask, seen)
                         except InputProblem as exc:
-                            if exc.code in SOURCE_HOLD and not w.get("inflight"):
-                                hold_source(exc.code)
+                            # Only a definite read failure with no outstanding PUT
+                            # can park this upload. Keep the entire window charged.
+                            if not w.get("inflight") and (
+                                exc.code in SOURCE_HOLD
+                                or exc.code
+                                in ("lost-checkpoint", "transport-hash", "short-recheck")
+                            ):
+                                hold_transfer(exc.code)
                                 raise
                             if exc.code not in TRANSIENT:
                                 raise
@@ -481,7 +519,7 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                     except InputProblem as exc:
                         if exc.code in SOURCE_HOLD:
                             w.pop("inflight")
-                            hold_source(exc.code)
+                            hold_transfer(exc.code)
                             raise
                         if exc.code not in SEND_TRANSIENT:
                             raise
@@ -581,14 +619,28 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                 raise SystemExit(72)
         # The last object is already confirmed absent. Lost final delivery
         # responses must not keep a storage reservation occupied.
-        rec = ask("finish", pos=d["pos"], meta=meta, publisher_md5=d.get("publisher_md5"))
+        final_proof = final_proof or windows_digest(d.get("windows"), d["pos"], controller=True)
+        rec = ask(
+            "finish",
+            pos=d["pos"],
+            meta=meta,
+            publisher_md5=d.get("publisher_md5"),
+            windows_sha256=final_proof,
+        )
+        require("windows_sha256" in rec, "window-proof-required")
+        require(rec["windows_sha256"] == final_proof, "lost-checkpoint")
         if d.get("publisher_md5"):
             require(rec.get("md5") == d["publisher_md5"], "publisher-md5")
         if url.lower().endswith(".gz"):
             require(rec.get("gzip_verified") is True, "gzip-integrity")
         require(
-            rec["url"] == url
+            rec.get("url") == url
+            and type(rec.get("size")) is int
             and rec["size"] == d["pos"]
+            and type(rec.get("sha256")) is str
+            and re.fullmatch("[0-9a-f]{64}", rec["sha256"])
+            and rec.get("verification") == meta.get("verification")
+            and (not meta.get("expected") or meta["expected"] == rec["sha256"])
             and (not d.get("expected") or d["expected"] == rec["sha256"]),
             "receipt",
         )
@@ -643,8 +695,19 @@ def reservation_status(n, owner=False, claim=None):
                 if d.get("retry"):
                     result.update(next_retry=d["retry"]["at"], failure=d["retry"]["category"])
                     check_retry(d)
-            grant.check_start(d)
-            if grant.d.get("active"):
+            if d.get("event") in ("received", "complete") and d.get("record"):
+                # Completed transactions are read back through status(), never run().
+                require(
+                    not d.get("window")
+                    and not row.get("active")
+                    and n not in row.get("retained", {}),
+                    "lost-checkpoint",
+                )
+                return dict(result, allowed=True, reason="ok", recovery="verify-delivery")
+            final_proof = grant.check_start(d)
+            if final_proof:
+                result["recovery"] = "verify-delivery"
+            elif grant.d.get("active"):
                 # A held slot is not permission to resume a write with no
                 # remaining operations. Manual reconciliation still uses run().
                 window = d.get("window", {})

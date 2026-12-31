@@ -26,6 +26,7 @@ from ft_public_worker import (
     require,
     save,
     sync_directory,
+    windows_digest,
     published,
     open_public,
     public_addresses,
@@ -362,6 +363,9 @@ def sink(q, key, n):
         require(d["url"] == q["url"] and d["meta"] == m, "order-changed")
         if op == "finish":
             require(m["size"] == pos == d["offset"] and pos > 0, "incomplete")
+            proof = windows_digest(d.get("chunks"), pos)
+            if "windows_sha256" in q:
+                require(q["windows_sha256"] == proof, "lost-checkpoint")
             src = dst if dst.exists() else f
             require(src.stat().st_size == pos, "size")
             h = hashlib.sha256()
@@ -384,6 +388,8 @@ def sink(q, key, n):
             require(not m["expected"] or m["expected"] == sha, "hash-mismatch")
 
             receipt = dict(url=q["url"], sha256=sha, size=pos, verification=m["verification"])
+            if "windows_sha256" in q:
+                receipt["windows_sha256"] = proof
             if md5 is not None:
                 require(md5.hexdigest() == publisher_md5, "publisher-md5")
                 receipt["md5"] = md5.hexdigest()

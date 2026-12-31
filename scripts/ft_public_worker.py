@@ -29,6 +29,34 @@ def require(ok, code):
         raise InputProblem(code)
 
 
+def windows_digest(rows, size, *, controller=False):
+    """Bind the ordered lengths and SHA-256s without sending an unbounded journal."""
+    require(type(rows) is list and rows and type(size) is int and size > 0, "lost-checkpoint")
+    digest = hashlib.sha256()
+    offset = 0
+    for row in rows:
+        require(type(row) is list and len(row) == (4 if controller else 2), "lost-checkpoint")
+        if controller:
+            start, length, sha, parts = row
+            require(
+                type(start) is int and start == offset and type(parts) is int and parts > 0,
+                "lost-checkpoint",
+            )
+        else:
+            length, sha = row
+        require(
+            type(length) is int
+            and length > 0
+            and type(sha) is str
+            and re.fullmatch("[0-9a-f]{64}", sha),
+            "lost-checkpoint",
+        )
+        digest.update(f"{length}:{sha}\n".encode("ascii"))
+        offset += length
+    require(offset == size, "lost-checkpoint")
+    return digest.hexdigest()
+
+
 def validate(url):
     u = public_url(url)
     name = u.path.split("/")[-1]

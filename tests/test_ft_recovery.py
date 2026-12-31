@@ -140,7 +140,9 @@ class Recovery(unittest.TestCase):
             return {"offset": self.offsets[url]}
         self.assertEqual(op, "finish")
         self.delivered.append(url)
-        return dict(url=url, size=self.offsets[url], sha256="a" * 64)
+        return dict(
+            url=url, size=self.offsets[url], sha256="a" * 64, windows_sha256=q["windows_sha256"]
+        )
 
     def run_job(self, url):
         path = self.root / (identity(url) + ".json")

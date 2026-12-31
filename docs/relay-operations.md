@@ -176,6 +176,21 @@ env -i PATH=/usr/bin:/bin /usr/bin/python3 -ISB tests/support/run_workflow_isola
 env -i PATH=/usr/bin:/bin /usr/bin/python3 -ISB tests/support/run_workflow_isolated.py test_ft_expiry test_ft_cleanup
 ```
 
+### 跨窗口续传与交付回执
+
+窗口关闭后中断，或下一个窗口在源站断流后重试时，控制端要求接收端回读上一窗，核对偏移、长度及 SHA-256。若已确认已传分片且没有结果未知的写入，发现上一窗字节变化时保留原上传和整窗容量，报告完整性错误，并让其他订单使用执行名额。结果未知的写入仍须对账。
+
+发布时，控制端先检查窗口序列从零开始、连续且总长度等于文件大小。控制端与接收端各自按顺序对每窗的十进制字节数、ASCII 冒号、小写 SHA-256 和换行符 LF 计算累计 SHA-256。双方通过固定长度的 `windows_sha256` 核对两份记录。接收端还要回读各窗与整个文件，校验已提供的发布方 MD5 和适用的 gzip 完整性。仅在回执与实际交付文件均通过复核后标记完成。
+
+- **升级顺序**为先更新接收端的 `ft_public_worker.py` 和 `ft_window.py`，再切换控制端。新版接收端兼容原有请求。旧接收端可能已发布文件但无法提供窗口摘要，新控制端返回 `window-proof-required`。升级接收端后重试同一订单，保留暂存文件、日志和已有交付文件。
+- **回执丢失**时，若全部窗口已关闭或已完成清理后的接收断点复核，预算查询返回 `recovery=verify-delivery`。有效授权下，即使没有新增中转额度也可重验交付，无需创建存储客户端。过期的账期快照、错误的请求身份及尚未核清的远端占用仍会阻止恢复。已有完成回执可通过状态入口查询。
+- **本机复现**使用合成文件、内存存储和临时接收目录。第二窗在第二片中途断流，另一项目执行后沿用原上传补齐缺片。另覆盖上一窗损坏、最终发布回执丢失、账期到期、零余额复核及异常回执。
+
+```sh
+env -i PATH=/usr/bin:/bin /usr/bin/python3 -ISB tests/support/run_workflow_isolated.py test_ft_finalization
+env -i PATH=/usr/bin:/bin /usr/bin/python3 -ISB tests/support/run_workflow_isolated.py support.rehearse_relay_release
+```
+
 ### 分页清单与中断后的额度释放
 
 - 每日盘点分别读完对象和未完成上传的所有页面。每次请求先扣账户操作额度。分页标记丢失、重复、对象计数冲突或中途超出额度时，废弃这轮全局清单并报告失败，保留上次成功时间。已知订单仍可在剩余额度内按原键独立复核。发现同一键有多个版本或并存的上传时，保留现场。

@@ -256,7 +256,9 @@ class Dynamic(unittest.TestCase):
             if op == "sink":
                 received.append(q["length"])
                 return dict(offset=sum(received))
-            return dict(url=self.url, size=size, sha256="b" * 64)
+            return dict(
+                url=self.url, size=size, sha256="b" * 64, windows_sha256=q["windows_sha256"]
+            )
 
         d = dict(n=self.n, url=self.url)
         args = (d, lambda event: None, rpc, lambda: (cloud, "bucket"), Missing)

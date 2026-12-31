@@ -355,6 +355,45 @@ print(result.testsRun)
         self.assertNotIn("suffix", call("space"))
         self.assertEqual(self.submit(self.first)["state"], "complete")
 
+    def test_old_receiver_cannot_confirm_new_proof_then_upgrade_reuses_file(self):
+        # Send the same controller request to two isolated release processes.
+        def request(role, q):
+            if q["op"] != "finish":
+                return self.rpc(role, q)
+            self.assertEqual(role, "sink")
+            self.assertEqual(len(q["windows_sha256"]), 64)
+            result = subprocess.run(
+                [sys.executable, "-ISB", self.current / "scripts/ft_window.py"],
+                cwd=self.root,
+                env={"HOME": str(self.home), "FT_DELIVERY_ROOT": str(self.root)},
+                input=json.dumps(q),
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return json.loads(result.stdout)
+
+        with patch.object(fixtures.cli, "rpc", side_effect=request):
+            with self.assertRaisesRegex(fixtures.InputProblem, "window-proof-required"):
+                self.submit(self.first)
+            path = self.root / (self.job + ".json")
+            row = json.loads(path.read_bytes())
+            self.assertEqual(row["event"], "window-closed")
+            self.assertNotIn("record", row)
+            dst = self.root / "deliveries" / ("r2-" + self.job) / "a.gz"
+            inode = dst.stat().st_ino
+            before = self.ledger.read_bytes()
+            self.switch("candidate")
+            with patch.object(fixtures.worker, "endpoint") as network:
+                receipt = self.submit(self.first)
+                network.assert_not_called()
+            self.assertEqual(receipt["state"], "complete")
+            self.assertTrue(receipt["gzip_verified"])
+            self.assertEqual(dst.stat().st_ino, inode)
+            self.assertEqual(before, self.ledger.read_bytes())
+            self.assertEqual(dst.read_bytes(), self.files[self.first])
+
     def test_direct_build_is_private_even_under_permissive_umask(self):
         for role, flags in (("relay", []), ("operator", ["--operator-only"])):
             destination = self.home / role

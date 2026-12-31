@@ -276,6 +276,7 @@ class Cleanup(unittest.TestCase):
         self.enterContext(patch.object(dyn, "B", self.base))
         budget = self.enterContext(patch.object(dyn, "Budget")).return_value
         budget.d = {"peak": 500000000}
+        budget.check_start.return_value = None
         budget.path = self.base / "allocation"
         d = dict(
             n=self.n,
@@ -289,7 +290,12 @@ class Cleanup(unittest.TestCase):
             side_effect=[
                 {"last": "wrong", "offset": 5},
                 {"last": "a" * 64, "verified_tail": "a" * 64, "offset": 5},
-                dict(url=self.url, size=5, sha256="hash"),
+                dict(
+                    url=self.url,
+                    size=5,
+                    sha256="a" * 64,
+                    windows_sha256=dyn.windows_digest([[5, "a" * 64]], 5),
+                ),
             ]
         )
         args = d, Mock(), rpc, lambda: (self.s, "b"), Exception
