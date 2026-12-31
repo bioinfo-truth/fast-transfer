@@ -419,3 +419,9 @@ GTDB R232 生产验收的 12 个官方分卷均已经百度网盘写入 NAS，�
 - [#11](https://github.com/bioinfo-truth/fast-transfer/issues/11) 的[账户快照刷新](https://github.com/bioinfo-truth/fast-transfer/blob/4ed32932ed1042739b7608ecdc2470ff7ccde2cb/docs/relay-operations.md#同一账期调整操作限额)已纳入 [M1 集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20)。账户和项目分别保留本期已扣操作数。项目已用 20 次，上限从 100 次降到 60 次后，最多还可用 40 次。额度用尽时保留原分片，其他有额度的项目仍可在账户余量内运行。
 - `--budget` 在共享锁下从同一份账本取得余额和准入结果。操作员提供的快照可能滞后。旧版本曾调整限额且丢失扣减记录时，升级前须用账单和操作流水核对，无法还原的余量不应授权。
 - 提交 `4ed3293` 在开发服务器通过 696 项禁网测试（含 195 项中转回归）、27 项回环测试和 7 项切换演练。两种发布包均通过 SHA-256 校验。本轮采用合成账本，未查询真实账单、操作云端存储或部署。
+
+### 接收断点写入失败与中断恢复的本机验证
+
+- [M1 集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 在 [#4](https://github.com/bioinfo-truth/fast-transfer/issues/4)、[#10](https://github.com/bioinfo-truth/fast-transfer/issues/10) 和 [#12](https://github.com/bioinfo-truth/fast-transfer/issues/12) 下补充了[接收恢复步骤](https://github.com/bioinfo-truth/fast-transfer/blob/580076c183ee5ba939accb30a142ac2ff4194c22/docs/relay-operations.md#接收断点写入失败与未确认尾部)。断点提交时磁盘或配额不足，确认原写入意图未变后才能回退，保留已合并对象并让其他订单继续。原子改名后若目录同步失败，须复核接收内容并重新同步目录，成功后才能删除对象。发布时也须同步目标目录后再移除暂存链接。
+- 写入中断后，若定时清理已回收远端对象，接收端按写入意图核对暂存文件身份、原窗口和尾部长度。已有断点时先回读上一窗，再移除未确认的尾部。发现硬链接、文件替换、已收字节变化或缺少写入意图时，保留现场。空间查询不会截断文件。
+- 提交 `580076c` 通过 709 项禁网测试（含 208 项中转回归）、27 项本机回环测试和 8 项发布演练。两次独立构建的常规包和操作员包分别具有相同的 SHA-256。按 [#13](https://github.com/bioinfo-truth/fast-transfer/issues/13) 使用独立发布包进程复核收发端权限。详见[磁盘故障验证记录](https://github.com/bioinfo-truth/fast-transfer/blob/580076c183ee5ba939accb30a142ac2ff4194c22/docs/validation/m1-storage-integrity.md#接收端中断与过期后的恢复)。本机使用内核满设备、模拟时钟和内存存储，未部署或操作真实云端，尚未实测断电和云端自然过期。
