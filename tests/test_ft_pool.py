@@ -50,6 +50,63 @@ class Pool(unittest.TestCase):
             reserve.reserve_groups(self.groups, 600000000, 1, 2, 7200)
         self.assertFalse((self.b / "allowance.json").exists())
 
+    def test_single_link_preflight_fails_closed_before_clients_or_probes(self):
+        from unittest.mock import Mock
+        from ft_public_worker import InputProblem
+        import json
+
+        reserve.reserve([self.urls[0]], 600000000, 500, 500, 7200)
+        ledger = self.b / "allowance.json"
+        initial = json.loads(ledger.read_bytes())
+        rpc, client = Mock(), Mock()
+        for fields, reason in [
+            (dict(a=0), "operations-exhausted"),
+            (dict(b=0), "operations-exhausted"),
+            (dict(peak=1), "insufficient-window"),
+            (dict(end=initial["start"] + 60), "reservation-ending"),
+        ]:
+            with self.subTest(fields=fields):
+                cli.save(ledger, dict(initial, **fields))
+                before = ledger.read_bytes()
+                status = cli.transfer(self.urls[0], None, "budget")
+                self.assertFalse(status["allowed"])
+                self.assertEqual(status["reason"], reason)
+                with self.assertRaisesRegex(InputProblem, reason):
+                    dyn.run(dict(n=self.ids[0], url=self.urls[0]), Mock(), rpc, client, Exception)
+                self.assertEqual(ledger.read_bytes(), before)
+        client.assert_not_called()
+        rpc.assert_not_called()
+
+    def test_held_slot_does_not_mask_zero_operations(self):
+        reserve.reserve_groups(self.groups, 600000000, 500, 500, 7200)
+        active = dyn.Budget(self.ids[0])
+        active.d["active"] = self.ids[0]
+        active.spend(b=500)
+        self.assertEqual(dyn.reservation_status(self.ids[0])["reason"], "operations-exhausted")
+        self.assertEqual(dyn.reservation_status(self.ids[1])["reason"], "reservation-busy")
+
+    def test_scoped_resume_does_not_reserve_completed_windows_again(self):
+        reserve.reserve_groups(self.groups, 600000000, 500, 500, 7200)
+        job = self.ids[0]
+        grant = dyn.Budget(job)
+        grant.spend(a=487, b=489)
+        self.assertEqual(dyn.reservation_status(job)["reason"], "operations-exhausted")
+        cli.save(
+            self.b / (job + ".json"),
+            dict(
+                n=job,
+                url=self.urls[0],
+                route="r2",
+                event="window-closed",
+                pos=512 * dyn.Mi,
+                spec=dict(width=256 * dyn.Mi),
+                meta=dict(size=650000000),
+            ),
+        )
+        self.assertTrue(dyn.reservation_status(job)["allowed"])
+        grant.spend(a=1)
+        self.assertEqual(dyn.reservation_status(job)["reason"], "operations-exhausted")
+
     def test_legacy_partial(self):
         n = self.ids[0]
         cli.save(
