@@ -425,3 +425,9 @@ GTDB R232 生产验收的 12 个官方分卷均已经百度网盘写入 NAS，�
 - [M1 集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 在 [#4](https://github.com/bioinfo-truth/fast-transfer/issues/4)、[#10](https://github.com/bioinfo-truth/fast-transfer/issues/10) 和 [#12](https://github.com/bioinfo-truth/fast-transfer/issues/12) 下补充了[接收恢复步骤](https://github.com/bioinfo-truth/fast-transfer/blob/580076c183ee5ba939accb30a142ac2ff4194c22/docs/relay-operations.md#接收断点写入失败与未确认尾部)。断点提交时磁盘或配额不足，确认原写入意图未变后才能回退，保留已合并对象并让其他订单继续。原子改名后若目录同步失败，须复核接收内容并重新同步目录，成功后才能删除对象。发布时也须同步目标目录后再移除暂存链接。
 - 写入中断后，若定时清理已回收远端对象，接收端按写入意图核对暂存文件身份、原窗口和尾部长度。已有断点时先回读上一窗，再移除未确认的尾部。发现硬链接、文件替换、已收字节变化或缺少写入意图时，保留现场。空间查询不会截断文件。
 - 提交 `580076c` 通过 709 项禁网测试（含 208 项中转回归）、27 项本机回环测试和 8 项发布演练。两次独立构建的常规包和操作员包分别具有相同的 SHA-256。按 [#13](https://github.com/bioinfo-truth/fast-transfer/issues/13) 使用独立发布包进程复核收发端权限。详见[磁盘故障验证记录](https://github.com/bioinfo-truth/fast-transfer/blob/580076c183ee5ba939accb30a142ac2ff4194c22/docs/validation/m1-storage-integrity.md#接收端中断与过期后的恢复)。本机使用内核满设备、模拟时钟和内存存储，未部署或操作真实云端，尚未实测断电和云端自然过期。
+
+### 备选来源的文件级核对（2026-12-31）
+
+针对 [#12](https://github.com/bioinfo-truth/fast-transfer/issues/12) 的一份故障文件，将已授权清单与 [ENA 文件报告](https://www.ebi.ac.uk/ena/portal/api/swagger-ui/index.html)逐文件比对。相同读段对应的 `fastq_ftp` 和 `fastq_aspera` 指向相同相对路径，文件大小和发布方 MD5 均与清单相符。该记录的提交文件字段为空。本次 NCBI 位置查询只查到大小与摘要均不同的 SRA 归档，没有确认可续传的独立 FASTQ 镜像。这一结果只适用于本次检索。
+
+优先保留原断点。[ENA Aspera](https://ena-docs.readthedocs.io/en/latest/retrieval/file-download.html#using-aspera) 可作为同文件的另一种传输方式评估。目录记录只能证明有入口，实际权限、网络、成本和按现有断点继续传输的能力尚未验证。没有下载第二份文件或改动订单路由。
