@@ -284,6 +284,11 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False):
                         count = math.ceil(remaining / (32 * Mi))
                         budget.check(9 * (count + 1), 7 * (count + 1))
 
+                    if n in retained:
+                        # No writer may add parts while this upload is parked.
+                        # Also covers empty audits from before a controller upgrade.
+                        require(all(str(i) in w.get("seen", {}) for i in seen), "late-part")
+
                     def defer():
                         if n in retained:
                             return
