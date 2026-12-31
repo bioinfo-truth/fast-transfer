@@ -504,3 +504,9 @@ GTDB R232 生产验收的 12 个官方分卷均已经百度网盘写入 NAS，�
 - [M1 集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 的[流程和复现步骤](https://github.com/bioinfo-truth/fast-transfer/blob/6c05e16254ddf6ab4e2c9393ad141edd3485f04f/docs/relay-operations.md#空上传取消回执与名额恢复)补充了 [#10](https://github.com/bioinfo-truth/fast-transfer/issues/10)、[#12](https://github.com/bioinfo-truth/fast-transfer/issues/12) 和 [#11](https://github.com/bioinfo-truth/fast-transfer/issues/11) 的恢复条件。源站拒绝不能掩盖取消结果未知。清理器不重发未确认的取消。用原授权查明上传和对象都已消失后，仍保留源站拒绝。暂时断流后重新创建上传前，先校验接收端已写的上一窗。
 - 若进程在保存缺失回执后、释放名额前退出，新版调度器允许已授权的另一订单在双锁内核实原记录并补记释放。该步骤不请求远端，不退还操作次数。发现迟到的同名对象时须重新核查。旧账本缺少窗口身份时仍需清理器复核。
 - 在开发服务器上，旧包 `625efbe` 的五个故障用例均失败，候选包 `6c05e16` 均通过。共新增 11 项回归，含持锁进程直接退出、跨项目恢复和前窗字节损坏。存储为模拟环境，未部署，真实 R2 自然到期仍待验证。
+
+### 窗口关闭与下一窗创建之间的中断
+
+- [M1 集成候选 #20](https://github.com/bioinfo-truth/fast-transfer/pull/20) 的[恢复流程和复现步骤](https://github.com/bioinfo-truth/fast-transfer/blob/4b33185e56fd96a72ea26aed763a3ca5d71cfd64/docs/relay-operations.md#窗口关闭与下一窗创建之间的中断)覆盖 [#10](https://github.com/bioinfo-truth/fast-transfer/issues/10)、[#12](https://github.com/bioinfo-truth/fast-transfer/issues/12) 和 [#11](https://github.com/bioinfo-truth/fast-transfer/issues/11)。上一窗删除已确认、进程尚未释放名额时，调度器可在双锁内复核关闭回执，让其他项目继续。窗口身份或分片摘要冲突时保留名额。迟到的对象与上传须重新核查。旧日志缺少关闭回执时，清理器期满后同时检查末窗和可能已打开的下一窗。
+- 新任务取得名额时暂存未发送证明。创建操作扣账时同时清除该证明。只有确认尚未发出请求，才可恢复计划并释放名额。已扣账但回执不明时继续要求核查，不重复创建。续传前仍需回读上一窗，交付另行验收。
+- 在当前开发服务器上，旧包 `6c05e16` 复现 5 个故障，候选包 `4b33185` 均通过。本次新增 14 项回归，覆盖持锁进程退出、重放旧日志、跨项目接手、账户续期和恢复中再次退出。未部署，模拟存储结果不用于判定 R2 自然过期。
