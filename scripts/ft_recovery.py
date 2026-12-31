@@ -61,6 +61,7 @@ def failure_class(reason):
         "window-hash",
         "transport-hash",
         "lost-checkpoint",
+        "expired-offset",
         "short-recheck",
         "object-changed",
         "publisher-md5",
@@ -107,6 +108,33 @@ def part_inventory(s, budget, up, length, step):
     return checked_parts(page.get("Parts", []), length, step)
 
 
+def creation_interval(history, *, cleanup=False):
+    # Retries share the original upload. Walk back only over this session's
+    # dispatches and cooldowns, never through a close, abort or another create.
+    allowed = {"parts-requested", "source-backoff"}
+    if cleanup:
+        allowed.update(
+            {"source-blocked", "parts-recorded", "complete-requested", "abort-requested"}
+        )
+    i = len(history) - 1
+    while i > 0 and history[i][0] in allowed:
+        i -= 1
+    require(
+        i > 0
+        and history[i][0] == "upload-open"
+        and history[i - 1][0] == "create-intent"
+        and (cleanup or (i + 1 < len(history) and history[i + 1][0] == "parts-requested")),
+        "creation-history",
+    )
+    stamps = [event[1] for event in history[i - 1 :]]
+    require(
+        all(type(t) in (int, float) and 0 < t < math.inf for t in stamps)
+        and stamps == sorted(stamps),
+        "creation-history",
+    )
+    return stamps[0], stamps[1], stamps[-1]
+
+
 def checked_parts(rows, length, step):
     require(type(rows) is list, "part-inventory")
     parts = {}
@@ -127,6 +155,66 @@ def checked_parts(rows, length, step):
     return parts
 
 
+def verify_checkpoint(d, ask):
+    """Require a byte-level receipt from the last committed window."""
+    pos = d["pos"]
+    require(d.get("windows") and len(d["windows"][-1]) == 4, "lost-checkpoint")
+    start, length, digest, _ = d["windows"][-1]
+    require(
+        type(start) is int
+        and type(length) is int
+        and start >= 0
+        and length > 0
+        and start + length == pos
+        and type(digest) is str
+        and re.fullmatch("[0-9a-f]{64}", digest),
+        "lost-checkpoint",
+    )
+    room = ask("space", meta=d["meta"], pos=start, checkpoint=dict(length=length, sha=digest))
+    require(
+        type(room.get("offset")) is int
+        and room["offset"] == pos
+        and room.get("last") == room.get("verified_tail") == digest,
+        "lost-checkpoint",
+    )
+    return room
+
+
+def reconcile_expiry(d, ask):
+    """A sweep proves storage absence, not receipt of the outstanding window."""
+    old, pos = d["expired_window"], d["pos"]
+    require(not d.get("window") and type(old) is dict and old, "lost-checkpoint")
+    checkpoint = {}
+    length, digest = old.get("length"), old.get("sha")
+    if "sha" in old:
+        require(
+            type(length) is int
+            and 0 < length <= min(d["spec"]["width"], d["meta"]["size"] - pos)
+            and type(digest) is str
+            and re.fullmatch("[0-9a-f]{64}", digest)
+            and type(old.get("parts")) is list
+            and old["parts"],
+            "lost-checkpoint",
+        )
+        checkpoint = dict(checkpoint=dict(length=length, sha=digest))
+    receipt = ask("space", meta=d["meta"], pos=pos, **checkpoint)
+    require(type(receipt.get("offset")) is int, "expired-offset")
+    if receipt["offset"] != pos:
+        require(
+            checkpoint
+            and receipt["offset"] == pos + length
+            and receipt.get("last") == receipt.get("verified_tail") == digest,
+            "expired-offset",
+        )
+        d.setdefault("windows", []).append([pos, length, digest, len(old["parts"])])
+        d["pos"] = receipt["offset"]
+    else:
+        require(not old.get("received"), "lost-checkpoint")
+        if pos:
+            verify_checkpoint(d, ask)
+    d.pop("expired_window")
+
+
 def validate_resume(d, ask, seen):
     pos, meta, window = d["pos"], d["meta"], d["window"]
     recorded = window.get("seen", {})
@@ -136,10 +224,7 @@ def validate_resume(d, ask, seen):
     fresh = ask("probe", expected=d.get("expected"))
     require(all(fresh.get(k) == meta.get(k) for k in ("size", "tag", "expected")), "source-changed")
     if pos and (window.get("audited_prefix") or window.get("audited_empty")):
-        start, length, digest, _ = d["windows"][-1]
-        require(start >= 0 and length > 0 and start + length == pos, "lost-checkpoint")
-        room = ask("space", meta=meta, pos=start, checkpoint=dict(length=length, sha=digest))
-        require(room.get("last") == room.get("verified_tail") == digest, "lost-checkpoint")
+        room = verify_checkpoint(d, ask)
     else:
         room = ask("space", meta=meta, pos=pos)
     require(room["offset"] == pos and room["space"] >= meta["size"] - pos, "105-space-or-offset")

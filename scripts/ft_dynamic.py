@@ -23,6 +23,8 @@ from ft_recovery import (
     prefix_length,
     prefix_proof,
     release_after_failure,
+    reconcile_expiry,
+    verify_checkpoint,
     source_retry,
     validate_resume,
 )
@@ -108,6 +110,14 @@ class Budget:
 
     def check_start(self, record):
         """Check persisted window geometry and unscoped grants before any RPC."""
+        if "expired_window" in record or record.get("event") == "relay-expired":
+            # The sweeper persists absence before it can release the ledger.
+            # Never consume that checkpoint while the second write is pending.
+            require(
+                not self.d.get("active") and record["n"] not in self.d.get("retained", {}),
+                "cleanup-release-pending",
+            )
+            require(record.get("expired_window") and not record.get("window"), "lost-checkpoint")
         if self.d.get("active"):
             # A previous write may need read-only reconciliation or cleanup.
             # Charges and capability expiry are checked at each such operation.
@@ -163,10 +173,11 @@ def check_window_object(window, obj):
         and nonce == window.get("nonce")
         and type(window.get("length")) is int
         and window["length"] > 0
+        and type(obj.get("ContentLength")) is int
         and obj["ContentLength"] == window["length"]
         and obj.get("StorageClass", "STANDARD") == "STANDARD"
         and isinstance(tag, str)
-        and tag.strip() not in ("", "*")
+        and re.fullmatch(r'"[a-zA-Z0-9._:-]+"|[a-zA-Z0-9._:-]+', tag)
         and window.get("etag", tag) == tag,
         "binding",
     )
@@ -212,7 +223,13 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                 raise InputProblem(reply["error"])
             return reply
 
-        if d.get("event") in ("object-bound", "window-verified", "window-closed"):
+        if d.get("event") in (
+            "object-bound",
+            "window-verified",
+            "window-closed",
+            "relay-expired",
+            "checkpoint-reconciled",
+        ):
             require(d.get("meta") and d.get("spec") and "pos" in d, "lost-checkpoint")
         if "meta" not in d:
             while True:
@@ -316,24 +333,14 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                     previous["received"] = True
                     log("window-verified")
         if "expired_window" in d:
-            old = d["expired_window"]
-            pos = d["pos"]
-            receipt = ask("space", meta=meta, pos=pos)
-            if receipt["offset"] != pos:
-                require(
-                    old.get("sha")
-                    and receipt.get("last") == old["sha"]
-                    and receipt["offset"] == pos + old["length"],
-                    "expired-offset",
-                )
-                d.setdefault("windows", []).append(
-                    [pos, old["length"], old["sha"], len(old["parts"])]
-                )
-                d["pos"] = receipt["offset"]
-            else:
-                require(not old.get("received"), "lost-checkpoint")
-            d.pop("expired_window")
+            reconcile_expiry(d, ask)
             log("checkpoint-reconciled")
+        elif d.get("event") == "checkpoint-reconciled":
+            require(not previous, "lost-checkpoint")
+            # finish re-hashes the full file and tolerates a lost publish
+            # receipt. A space probe must never try to reopen a published file.
+            if 0 < d["pos"] < meta["size"]:
+                verify_checkpoint(d, ask)
         while meta["size"] is None or d["pos"] < meta["size"]:
             pos = d["pos"]
             length = min(spec["width"], meta["size"] - pos) if meta["size"] else spec["width"]
@@ -662,6 +669,8 @@ def reservation_status(n, owner=False, claim=None):
             result["recovery"] = "wait-for-slot-or-reconcile-active-window"
         elif exc.code in UNCERTAIN.values():
             result["recovery"] = "reconcile-object-and-upload"
+        elif exc.code == "cleanup-release-pending":
+            result["recovery"] = "wait-for-cleanup"
         elif exc.code == "retry-pending":
             result["recovery"] = "wait-for-retry"
     except (OSError, TypeError, ValueError, KeyError, OverflowError):

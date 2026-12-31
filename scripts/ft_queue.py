@@ -23,6 +23,7 @@ RESUMABLE = frozenset(
         "received",
         "complete",
         "relay-expired",
+        "checkpoint-reconciled",
     }
 )
 

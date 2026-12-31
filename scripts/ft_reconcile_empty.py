@@ -15,7 +15,7 @@ import time
 
 import ft_dynamic as dyn
 from ft_public_worker import identity, require, save
-from ft_recovery import checked_parts, prefix_proof
+from ft_recovery import checked_parts, creation_interval, prefix_proof
 
 CAP_SECONDS = 1800
 CLOCK_MARGIN = 300
@@ -145,28 +145,6 @@ def park_expired_prefix(job, journal_sha256, *, etags, gate, rpc, client, claim=
     return _park(job, journal_sha256, dict(enumerate(etags, 1)), gate, rpc, client, claim)
 
 
-def _creation_interval(history):
-    # Retries share the original upload. Walk back only over this session's
-    # dispatches and cooldowns, never through a close, abort or another create.
-    i = len(history) - 1
-    while i > 0 and history[i][0] in ("parts-requested", "source-backoff"):
-        i -= 1
-    require(
-        i > 0
-        and history[i][0] == "upload-open"
-        and history[i - 1][0] == "create-intent"
-        and history[i + 1][0] == "parts-requested",
-        "creation-history",
-    )
-    stamps = [event[1] for event in history[i - 1 :]]
-    require(
-        all(type(t) in (int, float) and 0 < t < math.inf for t in stamps)
-        and stamps == sorted(stamps),
-        "creation-history",
-    )
-    return stamps[0], stamps[1], stamps[-1]
-
-
 def _park(job, journal_sha256, expected, gate, rpc, client, claim):
     """Validate one operator-reviewed timeout and return the same MPU to the queue.
 
@@ -228,7 +206,7 @@ def _park(job, journal_sha256, expected, gate, rpc, client, claim):
             and w["inflight"] == [i for i in range(1, count + 1) if str(i) not in seen],
             "prefix-binding" if expected else "not-empty-intent",
         )
-        start, opened, dispatched = _creation_interval(d["history"])
+        start, opened, dispatched = creation_interval(d["history"])
         require(time.time() >= dispatched + CAP_SECONDS + CLOCK_MARGIN, "capability-live")
         require(gate() is True, "operator-check")
         require(d.get("approval") == (list(claim) if claim is not None else None), "not-reserved")

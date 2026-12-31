@@ -280,12 +280,12 @@ class Cleanup(unittest.TestCase):
             meta={"size": 5},
             pos=0,
             spec={"width": 100},
-            expired_window=dict(self.win, length=5, sha="hash", parts=[1]),
+            expired_window=dict(self.win, length=5, sha="a" * 64, parts=[1]),
         )
         rpc = Mock(
             side_effect=[
                 {"last": "wrong", "offset": 5},
-                {"last": "hash", "offset": 5},
+                {"last": "a" * 64, "verified_tail": "a" * 64, "offset": 5},
                 dict(url=self.url, size=5, sha256="hash"),
             ]
         )
@@ -298,17 +298,22 @@ class Cleanup(unittest.TestCase):
 
     def test_different_upload_id_uses_original_bound_handle_and_charges_inventory(self):
         self.s.list_objects_v2.return_value = {"IsTruncated": False}
-        upload = dict(Key=self.key, Initiated=self.row["LastModified"], UploadId="listed")
+        stamp = self.row["LastModified"]
+        state = json.loads(self.path.read_bytes())
+        state.update(
+            history=[[event, stamp.timestamp()] for event in ("create-intent", "upload-open")],
+            spec=dict(step=5, width=5),
+            meta=dict(size=5),
+        )
+        gc.save(self.path, state)
+        upload = dict(Key=self.key, Initiated=stamp, UploadId="listed", StorageClass="STANDARD")
         self.s.list_multipart_uploads.side_effect = [
             {"IsTruncated": False, "Uploads": [upload]},
             {"IsTruncated": False},
         ]
-        self.s.list_parts.return_value = {
-            "Key": self.key,
-            "Parts": [],
-            "IsTruncated": False,
-            "UploadId": "u",
-        }
+        self.s.list_parts.side_effect = lambda **kw: dict(
+            Key=self.key, Parts=[], IsTruncated=False, UploadId=kw["UploadId"]
+        )
         ledger = self.base / "allowance.json"
         now = 1798682919
         row = dict(
@@ -332,7 +337,7 @@ class Cleanup(unittest.TestCase):
             Bucket="b", Key=self.key, UploadId="u"
         )
         after = json.loads(ledger.read_bytes())
-        self.assertEqual(after["a"], 25)
+        self.assertEqual(after["a"], 23)
         self.assertFalse(after["retained"])
         self.assertEqual(after["peak"], after["gross_peak"])
         self.assertEqual(json.loads(self.path.read_bytes())["event"], "relay-expired")

@@ -1,5 +1,6 @@
 """Recover abandoned fast-transfer windows without touching deliveries or other prefixes."""
 
+from datetime import datetime
 import os
 import sys
 import json
@@ -12,7 +13,9 @@ sys.path[:0] = [
     str(Path(__file__).resolve().parent),
     str(Path(__file__).resolve().parents[1]),
 ]
-from ft_public_worker import save, identity, require
+from ft_public_worker import save, identity, require, InputProblem
+from ft_account import authorized
+from ft_recovery import checked_parts, creation_interval
 from ft_dynamic import B, check_window_object, require_period
 
 DAY = 86400
@@ -61,7 +64,10 @@ def listing(s, b, prefix):
         ("list_multipart_uploads", "Uploads"),
     ]:
         page = getattr(s, op)(Bucket=b, Prefix=prefix)
-        require(page.get("IsTruncated") is False, "inventory-truncated")
+        require(
+            page.get("IsTruncated") is False and type(page.get(field, [])) is list,
+            "inventory-truncated",
+        )
         for item in page.get(field, []):
             key = item["Key"]
             if PATTERN.fullmatch(key) and key.startswith(prefix):
@@ -69,7 +75,72 @@ def listing(s, b, prefix):
     return out
 
 
-def reconcile(s, b, key, window, now, ttl):
+def upload_hold(s, scope, item, journal, cutoff):
+    """Return a reason to preserve the upload, or None after proving ownership and age."""
+    if not journal:
+        return "unbound"
+    window = journal["window"]
+    original, listed = window["upload"], item["UploadId"]
+    if not (
+        type(original) is str
+        and original
+        and type(listed) is str
+        and listed
+        and item.get("StorageClass") == "STANDARD"
+    ):
+        return "unbound"
+    handles = (original,)
+    if original != listed:
+        # A listed alias alone never establishes which generation we own.
+        try:
+            start, opened, _ = creation_interval(journal["history"], cleanup=True)
+        except InputProblem:
+            return "unbound"
+        if not start <= item["Initiated"].timestamp() <= opened:
+            return "unbound"
+        handles = (original, listed, original)
+    step = journal["spec"]["step"]
+    length = min(journal["spec"]["width"], journal["meta"]["size"] - journal["pos"])
+    require(type(step) is int and step > 0 and type(length) is int and length > 0, "invalid-window")
+    expected = None
+    seen = window.get("seen", {})
+    for uid in handles:
+        reply = s.list_parts(**scope, UploadId=uid)
+        if (
+            reply.get("Key") != scope["Key"]
+            or reply.get("IsTruncated") is not False
+            or reply.get("UploadId") != uid
+        ):
+            return "unbound"
+        rows = reply.get("Parts", [])
+        parts = checked_parts(rows, length, step)
+        if expected is None:
+            expected = parts
+        elif parts != expected:
+            return "unbound"
+        for part in rows:
+            # A worker may have written after the controller stopped. An
+            # undated part needs a matching receipt in the aged local record.
+            if "LastModified" not in part:
+                if seen.get(str(part["PartNumber"])) != part["ETag"]:
+                    return "unbound"
+                continue
+            modified = part["LastModified"]
+            if not isinstance(modified, datetime) or modified.utcoffset() is None:
+                return "unbound"
+            if modified.timestamp() > cutoff:
+                return "young"
+    known = {str(i): tag for i, tag in expected.items()}
+    if not seen.items() <= known.items():
+        return "unbound"
+    if "parts" in window and window["parts"] != [
+        dict(PartNumber=i, ETag=expected[i]) for i in sorted(expected)
+    ]:
+        return "unbound"
+    return None
+
+
+def reconcile(s, b, key, window, now, ttl, *, journal=None):
     scope = dict(Bucket=b, Key=key)
     rows = listing(s, b, key).get(key, [])
     require(len(rows) <= 1, "multiple-generations")
@@ -77,24 +148,21 @@ def reconcile(s, b, key, window, now, ttl):
         return "absent"
     # A prefix or an old timestamp alone cannot prove ownership. Leave
     # unbound generations for review and the separately configured lifecycle.
-    if not window or not window.get("nonce"):
+    if not window or not re.fullmatch(r"[a-f0-9]{32}", window.get("nonce") or ""):
         return "unbound"
     item = rows[0]
     if "UploadId" in item:
-        if now - item["Initiated"].timestamp() < ttl:
+        stamp = item.get("Initiated")
+        if not isinstance(stamp, datetime) or stamp.utcoffset() is None:
+            return "unbound"
+        if now - stamp.timestamp() < ttl:
             return "young"
         if not window.get("upload"):
             return "unbound"
         uid = window["upload"]
-        if uid != item["UploadId"]:
-            # R2 can re-encode an upload ID. Verify the original handle on the exact key.
-            reply = s.list_parts(**scope, UploadId=uid)
-            if (
-                reply.get("Key") != key
-                or reply.get("IsTruncated") is not False
-                or reply.get("UploadId", uid) != uid
-            ):
-                return "unbound"
+        hold = upload_hold(s, scope, item, journal, now - ttl)
+        if hold:
+            return hold
         s.abort_multipart_upload(**scope, UploadId=uid)
         action = "aborted"
     else:
@@ -102,7 +170,12 @@ def reconcile(s, b, key, window, now, ttl):
             return "young"
         h = s.head_object(**scope)
         check_window_object(window, h)
-        require(h["ETag"] == item["ETag"] and h["ContentLength"] == item["Size"], "binding")
+        require(
+            type(item["Size"]) is int
+            and h["ETag"] == item["ETag"]
+            and h["ContentLength"] == item["Size"],
+            "binding",
+        )
         s.delete_object(**scope, IfMatch=h["ETag"])
         action = "deleted"
     require(not listing(s, b, key).get(key), "cleanup-unknown")
@@ -136,12 +209,26 @@ def clean(base, n, keys, now, get):
         grant = json.loads(ledger.read_bytes()) if ledger.exists() else {}
         if grant and (w or grant.get("active") == n or n in grant.get("retained", {})):
             require(not ledger.is_symlink() and n in grant["jobs"], "not-reserved")
+            if "account" in grant:
+                authorized(grant, n, d.get("approval"))
+                require(
+                    d.get("meta", {}).get("size") == grant["scope"]["sizes"][n], "manifest-length"
+                )
         release = grant.get("active") == n
         retained = grant.get("retained", {}).get(n)
         if retained:
             bound = w or d.get("expired_window")
             require(
-                bound and retained["nonce"] == bound["nonce"] and retained["offset"] == d["pos"],
+                bound
+                and retained["nonce"] == bound["nonce"]
+                and retained["offset"] == d["pos"]
+                and (
+                    "etag" not in retained
+                    or (
+                        retained["etag"] == bound.get("etag")
+                        and retained["bytes"] == bound.get("length")
+                    )
+                ),
                 "retained-binding",
             )
         if release and not w and not reconciled and now - ledger.stat().st_mtime < DAY:
@@ -151,7 +238,9 @@ def clean(base, n, keys, now, get):
             require(match and match[1] == n, "scope")
             active = key == current
             ttl = retention if active and w.get("upload") else max(retention, 3 * DAY)
-            result = reconcile(*get(), key, w if active else None, now, ttl)
+            result = reconcile(
+                *get(), key, w if active else None, now, ttl, journal=d if active else None
+            )
             if result in ("young", "unbound"):
                 if result == "unbound":
                     print("review-required", "unbound", flush=True)
