@@ -1,5 +1,6 @@
 """Offline operator-only reconciliation with a real journal and shared lock."""
 
+from datetime import datetime, timezone, timedelta
 import fcntl
 import hashlib
 import json
@@ -43,11 +44,19 @@ class TimeoutAudit(unittest.TestCase):
         self.digest = hashlib.sha256(self.raw).hexdigest()
         self.client = Mock(return_value=(self.store, "fixture"))
         self.store.list_objects_v2 = Mock(return_value=dict(IsTruncated=False))
-        self.page = dict(IsTruncated=False, Uploads=[dict(Key=self.key, UploadId="listed")])
+        self.listed = dict(
+            Key=self.key,
+            UploadId="listed",
+            Initiated=datetime.fromtimestamp(self.env.now, timezone.utc),
+            StorageClass="STANDARD",
+        )
+        self.page = dict(IsTruncated=False, Uploads=[self.listed])
         self.store.list_multipart_uploads = Mock(return_value=self.page)
         self.parts = dict(IsTruncated=False, Key=self.key, UploadId=self.key)
         self.real_list = self.store.list_parts
-        self.store.list_parts = Mock(return_value=self.parts)
+        self.store.list_parts = Mock(
+            side_effect=lambda **kw: dict(self.parts, UploadId=kw["UploadId"])
+        )
 
         def probe(role, q):
             self.assertIn((role, q["op"]), [("sink", "space"), ("window", "probe")])
@@ -79,9 +88,9 @@ class TimeoutAudit(unittest.TestCase):
         after = self.env.grant()
         self.assertIsNone(after["active"])
         self.assertEqual(after["peak"] + 256 * dyn.Mi, self.initial["peak"])
-        self.assertEqual(after["a"], self.initial["a"] - 6)
+        self.assertEqual(after["a"], self.initial["a"] - 10)
         self.assertEqual(after["b"], self.initial["b"])
-        self.assertEqual(self.store.list_parts.call_count, 2)
+        self.assertEqual(self.store.list_parts.call_count, 6)
         self.assertEqual(self.probe.call_count, 2)
         self.assertEqual(
             json.loads(self.path.read_bytes())["reconciliations"][0]["requested"], [1, 2, 3, 4]
@@ -131,6 +140,10 @@ class TimeoutAudit(unittest.TestCase):
     def test_late_part_preserves_inflight_evidence(self):
         self.store.list_parts.side_effect = [
             self.parts,
+            dict(self.parts, UploadId="listed"),
+            self.parts,
+            self.parts,
+            dict(self.parts, UploadId="listed"),
             dict(self.parts, Parts=[{"PartNumber": 1}]),
         ]
         with self.assertRaisesRegex(InputProblem, "parts-or-incomplete"):
@@ -147,11 +160,68 @@ class TimeoutAudit(unittest.TestCase):
     def test_changed_generation_is_not_admitted(self):
         self.store.list_multipart_uploads.side_effect = [
             self.page,
-            dict(IsTruncated=False, Uploads=[dict(Key=self.key, UploadId="changed")]),
+            dict(
+                IsTruncated=False,
+                Uploads=[
+                    dict(self.listed, Initiated=self.listed["Initiated"] + timedelta(seconds=1))
+                ],
+            ),
+        ]
+        with self.assertRaisesRegex(InputProblem, "generation-binding"):
+            self.parked()
+        self.assert_held()
+
+    def test_different_listed_ids_same_generation_verified_twice(self):
+        self.store.list_multipart_uploads.side_effect = [
+            self.page,
+            dict(IsTruncated=False, Uploads=[dict(self.listed, UploadId="another")]),
+        ]
+        self.parked()
+        self.assertEqual(
+            [c.kwargs["UploadId"] for c in self.store.list_parts.call_args_list],
+            [self.key, "listed", self.key, self.key, "another", self.key],
+        )
+        record = json.loads(self.path.read_bytes())
+        self.assertEqual(record["window"]["upload"], self.key)
+        self.assertEqual(len(set(record["reconciliations"][-1]["listed_id_digests"])), 2)
+        self.assertFalse(self.store.aborts)
+
+    def test_inconsistent_timestamps_within_create_interval_stop(self):
+        d = json.loads(self.raw)
+        d["history"][-3][1] -= 1
+        self.raw = json.dumps(d).encode()
+        self.path.write_bytes(self.raw)
+        self.digest = hashlib.sha256(self.raw).hexdigest()
+        self.store.list_multipart_uploads.side_effect = [
+            self.page,
+            dict(
+                IsTruncated=False,
+                Uploads=[
+                    dict(
+                        self.listed, Initiated=self.listed["Initiated"] - timedelta(milliseconds=1)
+                    )
+                ],
+            ),
         ]
         with self.assertRaisesRegex(InputProblem, "generation-changed"):
             self.parked()
         self.assert_held()
+
+    def test_unverified_alias_stops(self):
+        self.store.list_parts.side_effect = [self.parts, self.parts]
+        with self.assertRaisesRegex(InputProblem, "parts-or-incomplete"):
+            self.parked()
+        self.assert_held()
+
+    def test_storage_class_or_missing_initiation_stops(self):
+        for change in (dict(Initiated=None), dict(StorageClass="OTHER")):
+            with self.subTest(change=change):
+                self.store.list_multipart_uploads.return_value = dict(
+                    IsTruncated=False, Uploads=[dict(self.listed, **change)]
+                )
+                with self.assertRaisesRegex(InputProblem, "generation-binding"):
+                    self.parked()
+                self.assert_held()
 
     def test_source_changed_keeps_original_evidence(self):
         self.env.changed = True
@@ -173,7 +243,7 @@ class TimeoutAudit(unittest.TestCase):
         after = self.env.grant()
         self.parked()
         self.assertEqual(self.env.grant()["peak"], after["peak"])
-        self.assertEqual(self.env.grant()["a"], after["a"] - 6)
+        self.assertEqual(self.env.grant()["a"], after["a"] - 10)
 
     def test_permission_revoked_during_audit(self):
         self.gate.side_effect = [True, False]
