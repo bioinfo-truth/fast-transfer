@@ -39,6 +39,10 @@ def plan(size, space, peak):
     require(cap >= 5 * Mi, "insufficient-window")
     step = min(64 * Mi, cap // min(4, max(1, cap // (5 * Mi))))
     width = step * min(4, cap // step)
+    limit = os.getenv("FT_RELAY_WINDOW_MIB")
+    if limit:
+        require(limit in {"16", "32", "64"}, "invalid-window-limit")
+        width = step = min(int(limit) * Mi, cap)
     count = (size + width - 1) // width if size else 1
     return dict(width=width, step=step, a=count * 9 + 4, b=count * 7 + 4)
 
@@ -52,7 +56,8 @@ class Budget:
             and not self.path.stat().st_mode & 0o077,
             "no-free-allocation",
         )
-        self.d = json.loads(self.path.read_bytes())
+        self.snapshot = self.path.read_bytes()
+        self.d = json.loads(self.snapshot)
         require(
             self.d["tier"] == "STANDARD"
             and n in self.d["jobs"]
@@ -91,9 +96,11 @@ class Budget:
     def spend(self, a=0, b=0):
         require(type(a) is int and type(b) is int and min(a, b) >= 0, "invalid-charge")
         self.check(a, b)
+        require(self.path.read_bytes() == self.snapshot, "ledger-changed")
         self.d["a"] -= a
         self.d["b"] -= b
         save(self.path, self.d)
+        self.snapshot = self.path.read_bytes()
 
 
 def run(d, log, rpc, client, ClientError, cut=False, owner=False):
@@ -155,16 +162,20 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False):
         retained = budget.d.get("retained", {})
         available = budget.d["peak"] + retained.get(n, {}).get("bytes", 0)
         require(spec["width"] * 2 + 4 * Mi <= available, "peak-budget")
+        if budget.d.get("scope"):
+            require(meta["size"] == budget.d["scope"]["sizes"][n], "manifest-length")
         if n in retained:
-            row = retained.pop(n)
-            budget.d["peak"] += row["bytes"]
+            row = retained[n]
             require(
-                row["offset"] == d["pos"] and row["nonce"] == d["window"]["nonce"],
+                row["offset"] == d["pos"]
+                and row["nonce"] == previous.get("nonce")
+                and previous.get("upload")
+                and "parts" not in previous
+                and row["bytes"] == min(spec["width"], meta["size"] - d["pos"]),
                 "retained-binding",
             )
-        if d.get("window"):
-            budget.d["active"] = n
-            budget.spend()
+        elif d.get("window"):
+            require(budget.d.get("active") == n, "window-not-reserved")
         if "expired_window" in d:
             old = d["expired_window"]
             pos = d["pos"]
@@ -203,6 +214,8 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False):
 
             w = d.setdefault("window", {})
             obj = head()
+            if n in retained:
+                require(not obj, "retained-object")
             if not w:
                 require(not obj, "collision")
                 room = ask("space", meta=meta, pos=pos)
@@ -244,6 +257,8 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False):
                         budget.check(9 * (count + 1), 7 * (count + 1))
 
                     def defer():
+                        if n in retained:
+                            return
                         release_after_failure(
                             d, log, budget, s, up, head, original_length, spec["step"]
                         )
@@ -256,6 +271,12 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False):
                                 raise
                             source_retry(d, log, exc.code, exhausted=defer)
                             continue
+                    # Only reclaim a parked slot after revalidating its inventory,
+                    # source and receiver. A conflict must not starve other jobs.
+                    if n in retained:
+                        budget.d["peak"] += retained.pop(n)["bytes"]
+                        budget.d["active"] = n
+                        budget.spend()
                     w["seen"] = {str(i): tag for i, tag in seen.items()}
                     require(budget.d["end"] - time.time() > 1800, "reservation-ending")
                     parts = []
@@ -396,13 +417,17 @@ def reservation_status(n, owner=False):
             b=row["b"],
             retained_bytes=sum(x["bytes"] for x in row.get("retained", {}).values()),
         )
-        Budget(n, owner)
+        grant = Budget(n, owner)
+        result["available_peak"] = grant.available
         record = B / (n + ".json")
         if record.exists():
             require(not record.is_symlink(), "binding")
             d = json.loads(record.read_bytes())
             require(d["n"] == n, "binding")
             require(d.get("route") in (None, "r2"), "legacy-direct-paused")
+            if d.get("failure"):
+                result["failure"] = d["failure"]["category"]
+                raise InputProblem(d["failure"]["reason"])
             if d.get("retry"):
                 result.update(next_retry=d["retry"]["at"], failure=d["retry"]["category"])
                 check_retry(d)

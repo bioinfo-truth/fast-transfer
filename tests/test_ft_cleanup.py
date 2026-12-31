@@ -56,6 +56,31 @@ class Cleanup(unittest.TestCase):
         self.s.delete_object.assert_called_once_with(Bucket="b", Key=self.key, IfMatch="tag")
         self.assertIn("expired_window", json.loads(self.path.read_bytes()))
 
+    def test_retained_release_after_interrupted_checkpoint(self):
+        ledger = self.base / "allowance.json"
+        grant = dict(
+            jobs=[self.n],
+            peak=80,
+            gross_peak=100,
+            retained={self.n: dict(nonce=self.win["nonce"], offset=0, bytes=20)},
+        )
+        gc.save(ledger, grant)
+        self.s.list_objects_v2.side_effect = [{"Contents": [self.row]}, {}]
+
+        def save_checkpoint(path, data):
+            if path == ledger:
+                raise OSError()
+            original(path, data)
+
+        original = gc.save
+        with patch.object(gc, "save", side_effect=save_checkpoint), self.assertRaises(OSError):
+            self.clean()
+        self.assertEqual(json.loads(ledger.read_bytes()), grant)
+        self.clean()
+        self.assertEqual(json.loads(ledger.read_bytes())["peak"], 100)
+        self.assertEqual(json.loads(self.path.read_bytes())["event"], "relay-expired")
+        self.s.delete_object.assert_called_once()
+
     def test_active(self):
         with (self.base / (self.n + ".lock")).open("a") as f:
             fcntl.flock(f, fcntl.LOCK_EX)

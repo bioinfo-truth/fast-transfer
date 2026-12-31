@@ -142,7 +142,24 @@ def transfer(url, expected, mode, *, cut=False):
             Budget(n, mode == "owner")
             from ft206_relay import client, ClientError
 
-            run(d, log, rpc, client, ClientError, cut, mode == "owner")
+            from ft_recovery import failure_class
+
+            d.pop("failure", None)
+            try:
+                run(d, log, rpc, client, ClientError, cut, mode == "owner")
+            except InputProblem as exc:
+                category = failure_class(exc.code)
+                if category in ("source-denied", "integrity") or exc.code in {
+                    "part-outcome-unknown",
+                    "completion-unknown",
+                    "reconcile-create",
+                    "cleanup-unknown",
+                    "inventory-unknown",
+                    "retained-binding",
+                }:
+                    d["failure"] = dict(reason=exc.code, category=category)
+                    save(path, d)
+                raise
         verified = status(d)
         require(verified["delivery"]["state"] == "verified", "105-check")
         log("complete")

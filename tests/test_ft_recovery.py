@@ -225,6 +225,20 @@ class Recovery(unittest.TestCase):
         self.assertEqual(self.store.puts, [(self.a, 1)])
         self.assertFalse(self.store.aborts)
         self.assertFalse(self.delivered)
+        self.assertIsNone(self.grant()["active"])
+        self.run_job(self.b)
+        self.assertEqual(self.delivered, [self.b])
+
+    def test_window_cap_applies_only_to_new_plans(self):
+        with patch.dict("os.environ", FT_RELAY_WINDOW_MIB="32"):
+            d = self.run_job(self.a)
+        self.assertEqual([w[1] // dyn.Mi for w in d["windows"]], [32, 32, 32, 32, 2])
+        self.assertEqual(d["spec"]["step"], 32 * dyn.Mi)
+        self.assertEqual(len(self.store.created), 5)
+        self.assertEqual(len(self.store.puts), 5)
+        with patch.dict("os.environ", FT_RELAY_WINDOW_MIB="1"):
+            with self.assertRaisesRegex(InputProblem, "invalid-window-limit"):
+                self.run_job(self.b)
 
     def test_partial_inventory_is_not_empty(self):
         self.store.truncated = True
@@ -250,6 +264,48 @@ class Recovery(unittest.TestCase):
             reserve.renew(**kw)
         self.run_job(self.a)
         self.assertEqual(self.store.puts.count((self.a, 1)), 1)
+
+    def test_stale_grant_cannot_refund_other_jobs_operations(self):
+        stale = dyn.Budget(identity(self.a))
+        self.run_job(self.b)
+        after = self.grant()
+        with self.assertRaisesRegex(InputProblem, "ledger-changed"):
+            stale.spend(a=1)
+        self.assertEqual(after, self.grant())
+
+    def test_no_replay_without_a_known_legacy_outcome(self):
+        self.partial_upload()
+        path = self.root / (identity(self.a) + ".json")
+        d = json.loads(path.read_bytes())
+        d["event"] = "parts-requested"
+        save(path, d)
+        before = self.grant()
+        with self.assertRaisesRegex(InputProblem, "part-outcome-unknown"):
+            self.run_job(self.a)
+        self.assertEqual(self.grant(), before)
+        self.assertEqual(self.store.puts, [(self.a, 1)])
+
+    def test_lost_sink_reply_reenters_same_checkpoint(self):
+        rpc = self.rpc
+        checkpoints = {}
+
+        def accept(role, q):
+            if q["op"] == "sink":
+                key = q["pos"], q["sha"], q["length"]
+                if key in checkpoints:
+                    return checkpoints[key]
+                checkpoints[key] = rpc(role, q)
+                raise TimeoutError()
+            return rpc(role, q)
+
+        self.rpc = accept
+        with self.assertRaises(TimeoutError):
+            self.run_job(self.a)
+        self.assertFalse(self.delivered)
+        self.run_job(self.a)
+        self.assertEqual(self.calls.count(("sink", "sink")), 1)
+        self.assertEqual(self.delivered, [self.a])
+        self.assertEqual(len(self.store.created), 1)
 
     def test_concurrent_reentry(self):
         with (self.root / "window.lock").open("a") as f:

@@ -29,6 +29,8 @@ def ready(job, record):
         return "binding"
     if record.get("route") == "direct":
         return "direct-paused"
+    if record.get("failure"):
+        return record["failure"]["reason"]
     if record.get("event", "new") not in RESUMABLE:
         return "review"
     if record.get("event") in ("received", "complete"):

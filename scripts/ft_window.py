@@ -21,7 +21,6 @@ from ft_public_worker import (
     validate,
     require,
     save,
-    digest,
     published,
     open_public,
     public_addresses,
@@ -220,19 +219,6 @@ def send(q, key):
 
 
 def sink(q, key, n):
-    if q["op"] == "inspect":
-        require(q["prefix"] in ("auto-", "r2-"), "binding")
-        folder = ROOT / "deliveries" / (q["prefix"] + n)
-        path = folder / validate(q["url"])
-        require(
-            not folder.is_symlink()
-            and not path.is_symlink()
-            and path.is_file()
-            and path.stat().st_size == q["size"]
-            and digest(path) == q["sha256"],
-            "delivery-changed",
-        )
-        return {"state": "verified"}
     base = ROOT / "incoming" / ("r2-" + n)
     require(not base.is_symlink(), "unsafe")
     base.mkdir(mode=0o700, exist_ok=True)
@@ -342,7 +328,7 @@ def main(q):
             return probe(q["url"], q["expected"])
         require(op == "send", "operation")
         return send(q, key)
-    require(Path.cwd() == ROOT and op in ("sink", "space", "finish", "inspect"), "role")
+    require(Path.cwd() == ROOT and op in ("sink", "space", "finish"), "role")
     return sink(q, key, n)
 
 

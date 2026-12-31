@@ -127,6 +127,8 @@ def clean(base, n, keys, now, get):
                 return
         ledger = base / "allowance.json"
         grant = json.loads(ledger.read_bytes()) if ledger.exists() else {}
+        if grant and (w or grant.get("active") == n or n in grant.get("retained", {})):
+            require(not ledger.is_symlink() and n in grant["jobs"], "not-reserved")
         release = grant.get("active") == n
         retained = grant.get("retained", {}).get(n)
         if retained:
@@ -153,6 +155,7 @@ def clean(base, n, keys, now, get):
             )
             if active:
                 d["expired_window"] = d.pop("window")
+                # Preserve an uncertain-write or integrity hold for operator review.
                 d["event"] = "relay-expired"
                 d["history"].append([d["event"], now])
                 save(path, d)
@@ -165,6 +168,11 @@ def clean(base, n, keys, now, get):
             # balances from the snapshot taken before remote reconciliation.
             grant = json.loads(ledger.read_bytes())
             if release:
+                require(
+                    d.get("expired_window")
+                    or d.get("event") in ("window-closed", "source-backoff"),
+                    "missing-checkpoint",
+                )
                 require(grant.get("active") == n, "active-changed")
                 grant["active"] = None
             if retained:
