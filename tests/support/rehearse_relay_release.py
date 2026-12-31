@@ -252,7 +252,7 @@ print(result.testsRun)
             modules = sorted(
                 p.stem
                 for p in suite.glob("test_ft*.py")
-                if (p.stem == "test_ft_timeout_audit") == (mode == "audit")
+                if p.stem.endswith("_audit") == (mode == "audit")
             )
             result = subprocess.run(
                 [

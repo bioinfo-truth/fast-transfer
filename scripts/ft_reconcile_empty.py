@@ -1,8 +1,8 @@
-"""Operator-only reconciliation for an expired, empty, timed-out window.
+"""Operator-only reconciliation for a timed-out window after writer expiry.
 
 The caller holds project locks and independently checks the approved manifest,
 the failed worker's exit and the original 1800-second capability policy.
-This module cannot send bytes, abort, delete, create, complete or deliver.
+Source verification uses only done parts, never a write capability.
 """
 
 import fcntl
@@ -14,24 +14,27 @@ import time
 
 import ft_dynamic as dyn
 from ft_public_worker import identity, require, save
+from ft_recovery import checked_parts, prefix_proof
 
 CAP_SECONDS = 1800
 CLOCK_MARGIN = 300
 SAMPLE_GAP = 60
 
 
-def _inventory(store, budget, bucket, key, upload):
+def _inventory(store, budget, bucket, key, upload, expected, length, step):
     args = dict(Bucket=bucket, Prefix=key)
     budget.spend(a=1)
     listing = store.list_objects_v2(**args)
     require(
-        listing.get("IsTruncated") is False and not listing.get("Contents"), "object-or-incomplete"
+        listing.get("IsTruncated") is False and listing.get("Contents", []) == [],
+        "object-or-incomplete",
     )
     budget.spend(a=1)
     listing = store.list_multipart_uploads(**args)
     rows = listing.get("Uploads", [])
     require(
         listing.get("IsTruncated") is False
+        and type(rows) is list
         and len(rows) == 1
         and rows[0]["Key"] == key
         and rows[0]["UploadId"],
@@ -45,9 +48,10 @@ def _inventory(store, budget, bucket, key, upload):
         page.get("IsTruncated") is False
         and page.get("Key") == key
         and page.get("UploadId") == upload
-        and not page.get("Parts"),
+        and (bool(expected) or page.get("Parts", []) == []),
         "parts-or-incomplete",
     )
+    require(checked_parts(page.get("Parts", []), length, step) == expected, "prefix-changed")
     return hashlib.sha256(rows[0]["UploadId"].encode()).hexdigest()
 
 
@@ -79,7 +83,51 @@ def _check_endpoints(d, rpc):
     )
 
 
+def _verify_source_prefix(d, rpc, expected, length, step):
+    # done-only requests re-read the source without issuing any PUT capability.
+    size = min(len(expected) * step, length)
+    result = rpc(
+        "window",
+        dict(
+            op="send",
+            url=d["url"],
+            pos=d["pos"],
+            meta=d["meta"],
+            step=step,
+            length=size,
+            parts=[dict(done=tag) for tag in expected.values()],
+        ),
+    )
+    require(
+        type(result) is dict
+        and set(result) == {"length", "parts", "sha"}
+        and type(result.get("length")) is int
+        and result["length"] == size
+        and type(result["sha"]) is str
+        and re.fullmatch("[0-9a-f]{64}", result["sha"])
+        and result.get("parts") == [dict(PartNumber=i, ETag=tag) for i, tag in expected.items()]
+        and all(type(row["PartNumber"]) is int for row in result["parts"]),
+        "source-prefix-mismatch",
+    )
+    return result["sha"]
+
+
 def park_expired_empty(job, journal_sha256, *, gate, rpc, client, claim=None):
+    return _park(job, journal_sha256, {}, gate, rpc, client, claim)
+
+
+def park_expired_prefix(job, journal_sha256, *, etags, gate, rpc, client, claim=None):
+    """etags is the operator-reviewed contiguous list starting at part 1."""
+    require(
+        type(etags) in (list, tuple)
+        and 1 <= len(etags) <= 4
+        and all(type(tag) is str and re.fullmatch(r'"[0-9a-f]{32}"', tag) for tag in etags),
+        "prefix-binding",
+    )
+    return _park(job, journal_sha256, dict(enumerate(etags, 1)), gate, rpc, client, claim)
+
+
+def _park(job, journal_sha256, expected, gate, rpc, client, claim):
     """Validate one operator-reviewed timeout and return the same MPU to the queue.
 
     gate() must affirm the original order, project admission and absence of
@@ -99,7 +147,8 @@ def park_expired_empty(job, journal_sha256, *, gate, rpc, client, claim=None):
             and d["route"] == "r2"
             and d["event"] == d["history"][-1][0] == "parts-requested"
             and not d.get("record")
-            and not d.get("failure")
+            and d.get("failure")
+            in (None, dict(reason="part-outcome-unknown", category="reconciliation-required"))
             and not d.get("expired_window"),
             "unresolved",
         )
@@ -111,19 +160,40 @@ def park_expired_empty(job, journal_sha256, *, gate, rpc, client, claim=None):
             and re.fullmatch(r'"[!#-~]{1,250}"', meta.get("tag") or ""),
             "source-validator-required",
         )
-        length = min(spec["width"], meta["size"] - pos)
-        count = math.ceil(length / spec["step"])
+        step, width = spec["step"], spec["width"]
+        require(
+            type(step) is int
+            and 0 < step <= 64 * dyn.Mi
+            and type(width) is int
+            and step <= width <= 256 * dyn.Mi
+            and width % step == 0
+            and type(meta["size"]) is int,
+            "invalid-window",
+        )
+        length = min(width, meta["size"] - pos)
+        count = math.ceil(length / step)
+        seen = w.get("seen")
+        recorded = {str(i): tag for i, tag in expected.items()}
         require(
             1 <= count <= 4
             and set(w) == {"nonce", "upload", "seen", "inflight"}
-            and not w["seen"]
+            and len(expected) <= count
+            and type(seen) is dict
+            and seen.items() <= recorded.items()
             and re.fullmatch("[0-9a-f]{32}", w["nonce"])
+            and type(w["upload"]) is str
             and w["upload"]
-            and w["inflight"] == list(range(1, count + 1)),
-            "not-empty-intent",
+            and type(w["inflight"]) is list
+            and all(type(i) is int for i in w["inflight"])
+            and w["inflight"] == [i for i in range(1, count + 1) if str(i) not in seen],
+            "prefix-binding" if expected else "not-empty-intent",
         )
         dispatched = d["history"][-1][1]
-        require(time.time() >= dispatched + CAP_SECONDS + CLOCK_MARGIN, "capability-live")
+        require(
+            type(dispatched) in (int, float)
+            and 0 < dispatched <= time.time() - CAP_SECONDS - CLOCK_MARGIN,
+            "capability-live",
+        )
         require(gate() is True, "operator-check")
         require(d.get("approval") == (list(claim) if claim is not None else None), "not-reserved")
         budget = dyn.Budget(job, claim=claim)
@@ -133,6 +203,8 @@ def park_expired_empty(job, journal_sha256, *, gate, rpc, client, claim=None):
                     require(d.get(field) == budget.entry[key], "checksum-conflict")
         grant = budget.d
         hold = dict(nonce=w["nonce"], offset=pos, bytes=length)
+        if expected:
+            hold["audited_prefix"] = prefix_proof(d, expected)
         retained = grant.setdefault("retained", {})
         # Also recover interruption between saving the debit and the journal.
         already = retained.get(job) == hold and grant.get("active") is None
@@ -144,7 +216,8 @@ def park_expired_empty(job, journal_sha256, *, gate, rpc, client, claim=None):
         budget.check(6, 0)
         store, bucket = client()
         key = "ft206-validation/dynamic-" + job + "-" + str(pos) + ".bin"
-        first = _inventory(store, budget, bucket, key, w["upload"])
+        args = store, budget, bucket, key, w["upload"], expected, length, step
+        first = _inventory(*args)
         observed = time.time()
         before = time.monotonic()
         time.sleep(SAMPLE_GAP)
@@ -153,8 +226,10 @@ def park_expired_empty(job, journal_sha256, *, gate, rpc, client, claim=None):
             "clock-change",
         )
         _check_endpoints(d, rpc)
+        if expected:
+            source_sha = _verify_source_prefix(d, rpc, expected, length, step)
         require(gate() is True and path.read_bytes() == raw, "operator-check")
-        second = _inventory(store, budget, bucket, key, w["upload"])
+        second = _inventory(*args)
         require(first == second, "generation-changed")
         require(path.read_bytes() == raw, "journal-changed")
         now = time.time()
@@ -174,13 +249,28 @@ def park_expired_empty(job, journal_sha256, *, gate, rpc, client, claim=None):
                 nonce=w["nonce"],
                 dispatched=dispatched,
                 requested=w.pop("inflight"),
-                observed_empty=[observed, now],
+                prior_failure=d.pop("failure", None),
                 generation=first,
             )
         )
-        w["audited_empty"] = True
-        d["retry"] = dict(at=now, attempt=0, category="reconciled", reason="expired-empty-upload")
+        evidence = d["reconciliations"][-1]
+        if expected:
+            evidence.update(
+                observed_prefix=[observed, now],
+                parts=recorded,
+                source_sha256=source_sha,
+                prior_seen=w["seen"],
+            )
+            w.update(seen=recorded, audited_prefix=hold["audited_prefix"])
+            reason = "expired-prefix-upload"
+        else:
+            evidence["observed_empty"] = [observed, now]
+            w["audited_empty"] = True
+            reason = "expired-empty-upload"
+        d["retry"] = dict(at=now, attempt=0, category="reconciled", reason=reason)
         d["event"] = "source-backoff"
         d["history"].append([d["event"], now])
         save(path, d)
+        if expected:
+            return dict(offset=pos, retained=length, verified_parts=len(expected))
         return dict(offset=pos, retained=length, verified_empty=True)

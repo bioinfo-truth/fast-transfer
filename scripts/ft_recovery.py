@@ -104,14 +104,22 @@ def part_inventory(s, budget, up, length, step):
         and page.get("UploadId", up["UploadId"]) == up["UploadId"],
         "inventory-unknown",
     )
+    return checked_parts(page.get("Parts", []), length, step)
+
+
+def checked_parts(rows, length, step):
+    require(type(rows) is list, "part-inventory")
     parts = {}
-    for row in page.get("Parts", []):
-        idx = row["PartNumber"]
+    for row in rows:
+        require(type(row) is dict, "part-inventory")
+        idx = row.get("PartNumber")
         require(
             type(idx) is int
             and 1 <= idx <= math.ceil(length / step)
             and idx not in parts
+            and type(row.get("Size")) is int
             and row["Size"] == min(step, length - (idx - 1) * step)
+            and type(row.get("ETag")) is str
             and re.fullmatch(r'"[0-9a-f]{32}"', row["ETag"]),
             "part-inventory",
         )
@@ -127,7 +135,13 @@ def validate_resume(d, ask, seen):
     require(meta.get("tag") or meta.get("expected"), "source-validator-required")
     fresh = ask("probe", expected=d.get("expected"))
     require(all(fresh.get(k) == meta.get(k) for k in ("size", "tag", "expected")), "source-changed")
-    room = ask("space", meta=meta, pos=pos)
+    if pos and (window.get("audited_prefix") or window.get("audited_empty")):
+        start, length, digest, _ = d["windows"][-1]
+        require(start >= 0 and length > 0 and start + length == pos, "lost-checkpoint")
+        room = ask("space", meta=meta, pos=start, checkpoint=dict(length=length, sha=digest))
+        require(room.get("last") == room.get("verified_tail") == digest, "lost-checkpoint")
+    else:
+        room = ask("space", meta=meta, pos=pos)
     require(room["offset"] == pos and room["space"] >= meta["size"] - pos, "105-space-or-offset")
 
 

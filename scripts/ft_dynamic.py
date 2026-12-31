@@ -21,6 +21,7 @@ from ft_recovery import (
     confirm_empty_abort,
     part_inventory,
     prefix_length,
+    prefix_proof,
     release_after_failure,
     source_retry,
     validate_resume,
@@ -254,7 +255,8 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
             require(
                 row["offset"] == d["pos"]
                 and row["nonce"] == previous.get("nonce")
-                and previous.get("upload"),
+                and previous.get("upload")
+                and row.get("audited_prefix") == previous.get("audited_prefix"),
                 "retained-binding",
             )
             limit = min(spec["width"], meta["size"] - d["pos"])
@@ -397,6 +399,13 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                     if w.get("audited_empty"):
                         require(not seen, "late-part")
 
+                    if "audited_prefix" in w:
+                        require(
+                            prefix_proof(d, seen) == w["audited_prefix"]
+                            and w["seen"] == {str(i): tag for i, tag in seen.items()},
+                            "late-part",
+                        )
+
                     original_length = length
                     selected = w.get("prefix_proof") or proof
                     if selected:
@@ -457,6 +466,7 @@ def run(d, log, rpc, client, ClientError, cut=False, owner=False, claim=None):
                             )
                     budget.spend(a=sum("cap" in p for p in parts))
                     w.pop("audited_empty", None)
+                    w.pop("audited_prefix", None)
                     w["inflight"] = [i for i, part in enumerate(parts, 1) if "cap" in part]
                     log("parts-requested")
                     try:
