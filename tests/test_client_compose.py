@@ -86,7 +86,7 @@ class Compose(Isolated):
         self.assertIs(service["init"], True)
         self.assertIs(service["read_only"], True)
         self.assertEqual(service["cap_drop"], ["ALL"])
-        self.assertIn("no-new-privileges:true", service["security_opt"])
+        self.assertIn("no-new-privileges=true", service["security_opt"])
         self.assertEqual(service["restart"], "no")
         for key in ("command", "entrypoint", "privileged", "ports", "devices", "secrets"):
             self.assertFalse(service.get(key))
@@ -116,8 +116,11 @@ class Compose(Isolated):
         dockerfile = (IMAGE / "Dockerfile").read_text().splitlines()
         self.assertEqual(
             [line for line in dockerfile if line.startswith(("ADD ", "COPY ", "RUN "))],
-            ["COPY --chmod=0444 fast-transfer entrypoint.py /opt/ft/"],
+            ["COPY --chmod=0444 fast-transfer entrypoint.py ./"],
         )
+        start = dockerfile.index("WORKDIR /opt/ft")
+        self.assertEqual(dockerfile[start + 1], "COPY --chmod=0444 fast-transfer entrypoint.py ./")
+        self.assertEqual(dockerfile[start + 2], "WORKDIR /jobs")
         self.assertIn("USER 65532:65532", dockerfile)
         self.assertIn(
             'ENTRYPOINT ["/usr/local/bin/python3", "-ISB", "/opt/ft/entrypoint.py"]', dockerfile
@@ -169,6 +172,22 @@ class Entrypoint(Isolated):
         self.assertEqual(result.returncode, code, (result.stdout, result.stderr))
         self.assertEqual(result.stderr, b"")
         return json.loads(result.stdout)
+
+    @unittest.skipIf(
+        not os.geteuid() or not os.getegid(), "positive entrypoint checks need non-root IDs"
+    )
+    def test_short_demo_uses_jobs_mount_and_removes_the_practice_directory(self):
+        row = self.invoke(
+            "demo", "--local",
+            fixture=(
+                "import types;from pathlib import Path;"
+                "shutil.disk_usage=lambda p:types.SimpleNamespace("
+                "free=20*1024**3 if Path(p)==Path('/') or Path(p).is_relative_to(Path.cwd()) "
+                "else 16*1024**2)"
+            ),
+        )
+        self.assertEqual((row["state"], row["registered"], row["verified_bytes"]), ("complete", False, 11))
+        self.assertEqual(list((self.work / "jobs").iterdir()), [])
 
     def test_root_user_or_group_rejected(self):
         for func in ("geteuid", "getegid"):

@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -71,6 +72,10 @@ def main():
             "container_download_disabled",
             "Review the sources, then opt in with compose.download.yaml.",
         )
+    if args.command == "demo" and args.local and args.output is None:
+        # /tmp is a small noexec tmpfs. Give the transient demo the same
+        # space checks as an ordinary job without leaving an indexed task.
+        tempfile.tempdir = os.getcwd()
     return cli.main()
 
 

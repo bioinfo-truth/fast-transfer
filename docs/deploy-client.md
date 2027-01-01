@@ -75,7 +75,9 @@ python3 -ISB scripts/deploy-client.py --host "$host" --rollback \
 
 ## 验收范围
 
-在带 libseccomp 的 Linux 环境运行以下测试。它使用隔离的临时 HOME、模拟的 `ssh` 和实际构建的客户端，禁用网络，覆盖预览、首次安装、升级、回滚、摘要和版本错误、冲突保护以及未确认的回执。[原生包验收](native-client.md)另测无 Python 目标、架构不匹配及跨格式回滚。尚未验证真实主机连通性或远端登录环境。
+在带 libseccomp 的 Linux 环境运行以下测试。它使用隔离的临时 HOME、模拟的 `ssh` 和实际构建的客户端，禁用网络，覆盖预览、首次安装、升级、回滚、摘要和版本错误、冲突保护以及未确认的回执。[原生包验收](native-client.md)另测无 Python 目标、架构不匹配及跨格式回滚。
+
+另外在无外部网卡的 Linux 虚拟机中启动 OpenSSH，使用临时普通账号和固定主机密钥，经本机回环完成 zipapp 安装、任务登记与改名、切换原生包、复验、按摘要回滚和重查标签。尚未验证异机网络、目标服务器登录环境和断线恢复。
 
 ```sh
 env -i PATH=/usr/bin:/bin /usr/bin/python3 -ISB tests/support/run_workflow_isolated.py test_deploy_client

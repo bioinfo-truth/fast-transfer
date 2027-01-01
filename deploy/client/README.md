@@ -2,7 +2,7 @@
 
 面向 Linux 和支持 Docker Compose v2 的 NAS。每次调用启动一个临时容器，客户端在前台执行，一条命令完成后退出。任务、结果和索引保留在指定的宿主机目录。默认配置关闭容器网络，只查看已登记的任务。镜像构建和首次获取 Python 基础镜像可能需要联网。
 
-本目录已在禁网环境下验证 Compose 配置和入口脚本。尚未连接 Docker 守护进程构建镜像、启动容器或验证具体 NAS 的挂载行为。
+在无外部网卡的 Linux x86_64 虚拟机内，用 Docker 29.1.3 和 Compose 2.40.3 实测了非特权用户、只读根目录和跨容器复验。该次构建将基础镜像替换为本地准备的 CPython 3.13.15 运行时。默认 `python:3.13-slim` 镜像、联网下载、真实 NAS 和断开连接仍待单独验证。
 
 ## 1. 准备客户端和存储
 
@@ -14,10 +14,11 @@ export FT_GID="$(id -g)"
 export FT_WORKSPACE="$HOME/fast-transfer-data"
 umask 077
 mkdir -p "$FT_WORKSPACE/input" "$FT_WORKSPACE/jobs" "$FT_WORKSPACE/state"
+# 从源码构建时执行下一行。使用已解压的客户端离线包时跳过。
 python3 -ISB scripts/build-client.py --output deploy/client/image/fast-transfer
 ```
 
-如已有同版本的受信任单文件客户端，可直接将其复制到 `deploy/client/image/fast-transfer`，省略上面的 Python 构建步骤。升级时替换此文件并重新构建镜像。构建上下文限定为 `deploy/client/image`，其中的 [`.dockerignore`](image/.dockerignore) 只放行 Dockerfile、入口脚本和客户端包。[Docker 构建上下文说明](https://docs.docker.com/build/concepts/context/#dockerignore-files)
+离线包已在该位置放置 `ft.pyz` 的副本。如已有同版本的受信任 Python zipapp，也可复制到 `deploy/client/image/fast-transfer`。入口通过 Python 加载该文件，不支持替换成 ELF 原生程序。升级时替换此文件并重新构建镜像。构建上下文限定为 `deploy/client/image`，其中的 [`.dockerignore`](image/.dockerignore) 只放行 Dockerfile、入口脚本和客户端包。[Docker 构建上下文说明](https://docs.docker.com/build/concepts/context/#dockerignore-files)
 
 | 宿主机子目录 | 容器路径 | 权限及用途 |
 | --- | --- | --- |
@@ -74,6 +75,16 @@ ft_offline local verify batch --json
 ```
 
 运行时可用 `ft_offline local pause batch` 请求暂停。出现 `paused` 或 `interrupted` 后，在联网命令中把 `local run` 改为 `local resume`。发生文件冲突时先核对原文件，再用 `local retry`。停止容器后请先查状态，避免重复创建任务。验收时检查 `state=complete` 和核验字节数。详见[本地任务](../../docs/local-jobs.md)及[复核报告](../../docs/local-report.md)。
+
+## 验收已经构建的本地镜像
+
+获得 Docker 引擎使用授权后，从仓库或离线包根目录以普通用户运行。使用已核对的 `fast-transfer-client:local` 镜像和本机 Unix 套接字。rootless Docker 请追加 `--socket` 和实际绝对路径。临时目录需要能被引擎按原路径挂载，并满足任务磁盘预留。
+
+```sh
+python3 -ISB tests/support/check_client_compose.py
+```
+
+此命令创建独立的临时工作区和 Compose 项目，启动 7 个一次性禁网容器。它会分别运行短练习、保留任务、改名、列表查询、两次拒绝检查及最终复验。成功时返回 `status=passed` 和镜像 ID。不会复用已有任务目录、拉取镜像或清理其他项目。客户端传入 `--pull never`，执行前仍需确认本地镜像可信。
 
 ## 离线回归
 
