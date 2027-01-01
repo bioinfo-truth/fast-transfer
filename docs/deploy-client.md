@@ -1,0 +1,73 @@
+# 通过 SSH 安装与回滚单文件客户端
+
+适用于已获授权的 Linux 个人账号。脚本只管理该账号下的 `~/.fast-transfer-client/`，入口是 `~/.fast-transfer-client/ft`。旧包按完整 SHA-256 保留。部署和回滚都不会修改系统安装、登录配置、任务目录或本地索引。
+
+## 1. 在自己的电脑上预览
+
+准备好 Python 3.10 以上版本、OpenSSH 客户端、`scripts/deploy-client.py` 和单文件客户端。服务器也需要 Linux 和可运行的 Python 3.10 以上版本。下面的 `lab-transfer` 是示例，请替换成已核对主机密钥、已配置非交互登录的 SSH 别名。用户名、端口和密钥配置由本机 SSH 管理。
+
+```sh
+host=lab-transfer
+client=./dist/fast-transfer
+python3 -ISB scripts/deploy-client.py --host "$host" --client "$client"
+```
+
+看到 `Plan only` 时，脚本只读了本机文件，没有执行客户端或发起 SSH 连接。核对目标、路径和本机计算的 SHA-256。请从可信发布记录取得**预期摘要**和**版本号**，不要把待验证文件自己的摘要当成发布凭据。
+
+## 2. 授权后安装或升级
+
+下列命令带有 `--apply`，会实际连接服务器。把两个变量换成发布记录中的值后执行。留空会在本机停止。
+
+```sh
+sha256=''
+version=''
+python3 -ISB scripts/deploy-client.py --host "$host" --client "$client" \
+  --sha256 "$sha256" --version "$version" --apply
+```
+
+看到 `Install verified` 后，保存本次版本号和 SHA-256。升级时还会显示上一个包的 `Previous SHA-256`。在服务器的已有登录终端中执行下面的命令，核对版本并查看本机任务。
+
+```sh
+~/.fast-transfer-client/ft --version --json
+~/.fast-transfer-client/ft local list
+```
+
+脚本使用批处理模式和严格主机密钥核对，关闭转发。远端只接收固定程序和通过标准输入发送的部署数据。它先核对摘要，再在临时 HOME 中执行候选包的 `--version --json`。版本一致后才切换入口。重复安装相同的包会重新核验。目录锁防止两次部署同时切换。
+
+## 3. 明确选择要回滚的版本
+
+使用原来保存的摘要和版本，尤其要留意**同一版本号可能对应多个构建**。回滚只使用仍保留在目标账号中的包。先预览。
+
+```sh
+old_sha256=''
+old_version=''
+python3 -ISB scripts/deploy-client.py --host "$host" --rollback \
+  --sha256 "$old_sha256" --version "$old_version"
+```
+
+核对无误且获得回滚授权后，再执行带 `--apply` 的命令。
+
+```sh
+python3 -ISB scripts/deploy-client.py --host "$host" --rollback \
+  --sha256 "$old_sha256" --version "$old_version" --apply
+```
+
+`Rollback verified` 表示旧包已通过摘要与版本检查并成为当前入口。回滚不会恢复或迁移任务数据，也不会重启已运行的进程。跨版本重新操作任务前，先核实旧客户端是否支持对应的任务格式。
+
+## 出错时先看这里
+
+| 提示 | 下一步 |
+| --- | --- |
+| `local SHA-256 mismatch` | 尚未连接服务器。核对本机文件和发布记录。 |
+| `Remote SHA-256 mismatch` 或 `Client version check failed` | 候选包未激活。核对摘要、版本和服务器的 Python 环境。 |
+| `Unsafe or unrelated installation` | 检查 HOME 所有者、写权限和独立安装目录。HOME 不应允许组或其他用户写入。安装目录必须为本人私有的 0700 目录，不要覆盖同名的其他安装。 |
+| `No retained package` | 核对旧摘要和目标别名。旧包缺失时，需找回可信原件，按安装步骤重新核验。 |
+| `No verified reply` | 连接断开或回执异常时，结果可能未知。核对别名和主机密钥。在已有登录终端用 `readlink ~/.fast-transfer-client/ft` 查看实际指向的 `ft-完整摘要`，再查版本。避免盲目重试。 |
+
+## 验收范围
+
+在带 libseccomp 的 Linux 环境运行以下测试。它使用隔离的临时 HOME、模拟的 `ssh` 和实际构建的客户端，禁用网络，覆盖预览、首次安装、升级、回滚、摘要和版本错误、冲突保护以及未确认的回执。尚未验证真实主机连通性或远端登录环境。
+
+```sh
+env -i PATH=/usr/bin:/bin /usr/bin/python3 -ISB tests/support/run_workflow_isolated.py test_deploy_client
+```
