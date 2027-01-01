@@ -111,6 +111,25 @@ class Deployment(unittest.TestCase):
         self.assertFalse(self.log.exists())
         self.assertFalse(self.install.exists())
 
+    def test_companion_must_be_present_and_match_before_connecting(self):
+        copy = self.root / "deploy-client.py"
+        copy.write_bytes(DEPLOY.read_bytes())
+        companion = copy.with_name("install-client.sh")
+        original = DEPLOY.with_name("install-client.sh").read_bytes()
+        for replacement in (None, b"", original.replace(b"ft_receive() {", b"ft_receive() { exit 0;")):
+            if replacement is not None:
+                companion.write_bytes(replacement)
+            result = subprocess.run(
+                [sys.executable, "-ISB", copy, "--host", ALIAS, "--client", self.client,
+                 "--sha256", digest(self.client), "--version", self.version, "--apply"],
+                cwd=self.root, env=dict(PATH=str(self.bin), HOME=str(self.root),LOG=str(self.log)),
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("install-client.sh", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertFalse(self.log.exists())
+
     def test_bad_inputs_rejected_before_ssh(self):
         for host in ("-oProxyCommand=bad", "lab;echo", "lab\n", "u@host", "192.0.2.1", "host.example"):
             with self.subTest(host=host):

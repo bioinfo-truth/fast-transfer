@@ -2,9 +2,11 @@
 
 适用于已获授权的 Linux 个人账号。脚本只管理该账号下的 `~/.fast-transfer-client/`，入口是 `~/.fast-transfer-client/ft`。旧包按完整 SHA-256 保留。部署和回滚都不会修改系统安装、登录配置、任务目录或本地索引。
 
+本机直接安装可使用[本机安装脚本](install-client.md)。SSH 部署与本机安装共用同一段接收程序，客户端在连接前会检查脚本区间的摘要。请保留脚本文件名和 Unix 换行。
+
 ## 1. 在自己的电脑上预览
 
-本机需要 Python 3.10 以上版本、OpenSSH 客户端、`scripts/deploy-client.py` 和可信的单文件客户端。服务器需要 Linux、`/bin/sh`、`flock`、常用 GNU coreutils 和可执行程序的私有 HOME，文件系统需支持硬链接与原子改名。
+本机需要 Python 3.10 以上版本、OpenSSH 客户端、同目录下来自同一版本的 `scripts/deploy-client.py`、`scripts/install-client.sh` 和可信的单文件客户端。服务器需要 Linux、`/bin/sh`、`flock`、常用 GNU coreutils 和可执行程序的私有 HOME，文件系统需支持硬链接与原子改名。
 
 | 客户端 | 目标服务器要求 |
 | --- | --- |

@@ -20,6 +20,7 @@ python3 -ISB scripts/build-client.py --output ./ft
 | 独立复验、导出 TSV 和 JSON | [核验与报告](docs/local-report.md) |
 | 大文件恢复与故障切换 | [分段下载与镜像](docs/local-ranges.md) |
 | 把核验结果送到另一处 | [六种交付方式](docs/local-delivery.md) |
+| 本机安装或回到旧版 | [免 Python 安装脚本](docs/install-client.md) |
 | 部署到另一台机器 | [SSH 安装与回滚](docs/deploy-client.md) · [Docker Compose](deploy/client/README.md) |
 | 接入 AI 助手 | [本机 MCP 服务](docs/local-mcp.md) |
 

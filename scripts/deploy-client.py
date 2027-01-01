@@ -33,112 +33,26 @@ ERRORS = {
 UNKNOWN = "No verified reply. Check SSH access, the trusted host key and the active version before retrying."
 
 
-# The login shell executes a fixed program. Only its stdin contains the
-# validated metadata and artifact bytes. No Python is needed for an ELF.
-RECEIVER = r"""
-set -efu
-umask 077
-export LC_ALL=C
-unset CDPATH
-[ "$(uname -s)" = Linux ] || exit 10
-IFS= read -r mode
-IFS= read -r digest
-IFS= read -r version
-valid_digest() {
-    [ "${#1}" -eq 64 ] || return 1
-    case "$1" in *[!0-9a-f]*) return 1;; esac
-}
-present() { [ -e "$1" ] || [ -L "$1" ]; }
-private_file() {
-    [ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %u:%a:%h -- "$1")" = "$uid:$2:1" ] || exit 11
-}
-check_digest() {
-    private_file "$1" 500
-    hash=$(sha256sum < "$1") || exit 16
-    [ "${hash%% *}" = "$digest" ] || exit 12
-}
-valid_digest "$digest" || exit 12
-case "$mode" in install|rollback) ;; *) exit 11;; esac
-case "$version" in ''|*[!a-zA-Z0-9.+_-]*) exit 13;; esac
-[ "${#version}" -le 64 ] || exit 13
-case "$HOME" in /*) ;; *) exit 11;; esac
-uid=$(id -u)
-[ ! -L "$HOME" ] && cd "$HOME" || exit 11
-[ "$(stat -c %u .)" = "$uid" ] || exit 11
-perm=$(stat -c %a .)
-[ "$((0$perm & 0022))" -eq 0 ] || exit 11
-root=.fast-transfer-client
-fresh=no
-if ! present "$root"; then
-    [ "$mode" = install ] || exit 14
-    mkdir -m 700 "$root" || exit 16
-    fresh=yes
-fi
-[ ! -L "$root" ] && cd "$root" || exit 11
-[ "$(stat -c %u:%a .)" = "$uid:700" ] || exit 11
-exec 9<.
-flock -n 9 || exit 15
-if [ "$fresh" = yes ]; then (set -C; : > .managed-v1) || exit 11; fi
-private_file .managed-v1 600
-previous=
-if present ft; then
-    [ -L ft ] || exit 11
-    target=$(readlink -n ft && printf .) || exit 11
-    target=${target%.}
-    previous=${target#ft-}
-    [ "$target" = "ft-$previous" ] && valid_digest "$previous" || exit 11
-fi
+# Only this reviewed, fixed receiver from the companion installer may run
+# over SSH. Local paths, user input and package bytes are passed separately.
+RECEIVER_SHA256 = "349f9a0d0042af0f0751aaca54d2ef7f558ca87a3dc83faf807105a5c4d784b0"
+BEGIN = b"# BEGIN FT RECEIVER\n"
+END = b"# END FT RECEIVER\n"
 
-stage=$(mktemp -d .stage-XXXXXXXXXX) || exit 16
-trap 'rm -rf -- "$stage"' EXIT
-trap 'exit 16' HUP INT TERM
-release=ft-$digest
-if [ "$mode" = install ]; then
-    cat > "$stage/package" || exit 16
-    chmod 500 "$stage/package" || exit 16
-else
-    [ "$(wc -c)" -eq 0 ] || exit 12
-fi
-if present "$release"; then
-    if [ "$mode" = install ]; then check_digest "$stage/package"; fi
-    package=$release
-else
-    [ "$mode" = install ] || exit 14
-    package=$stage/package
-fi
-check_digest "$package"
-magic=$(od -An -tx1 -N23 "$package" | tr -d '[:space:]')
-case "$magic" in
-    7f454c460201010[03]????????????????0[23]003e00*) [ "$(uname -m)" = x86_64 ] || exit 10;;
-    23212f7573722f62696e2f656e7620707974686f6e330a)
-        env -i PATH="$PATH" python3 -ISB -c 'import sys; sys.exit(sys.version_info < (3, 10))' \
-            </dev/null 9<&- || exit 17;;
-    *) exit 10;;
-esac
-base=$(pwd -P)
-work=$base/$stage
-report=$(cd "$work" && env -i PATH="$PATH" HOME="$work" TMPDIR="$work" \
-    XDG_STATE_HOME="$work" "$base/$package" --version --json </dev/null 9<&-) || exit 13
-check_digest "$package"
-case "$report" in
-    "{\"schema_version\": 1, \"version\": \"$version\"}"|"{\"schema_version\":1,\"version\":\"$version\"}") ;;
-    "{\"version\": \"$version\"}"|"{\"version\":\"$version\"}") ;;
-    *) exit 13;;
-esac
-if [ "$package" != "$release" ]; then
-    sync -- "$package" || exit 16
-    ln -T -- "$package" "$release" || exit 16
-    rm -- "$package" || exit 16
-    sync -- . || exit 16
-fi
-if [ "$previous" != "$digest" ]; then
-    ln -s -- "$release" "$stage/next" || exit 16
-    mv -Tf -- "$stage/next" ft || exit 16
-    sync -- . || exit 16
-fi
-if [ -n "$previous" ]; then previous="\"$previous\""; else previous=null; fi
-printf '{"version":"%s","sha256":"%s","previous":%s}\n' "$version" "$digest" "$previous"
-"""
+
+def receiver():
+    path = Path(__file__).resolve().with_name("install-client.sh")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError
+        data = stream.read(128 * 1024)
+    if len(data) >= 128 * 1024 or data.count(BEGIN) != 1 or data.count(END) != 1:
+        raise ValueError
+    body = data.split(BEGIN)[1].split(END)[0]
+    if hashlib.sha256(body).hexdigest() != RECEIVER_SHA256:
+        raise ValueError
+    return body.decode("ascii") + "ft_receive\n"
 
 
 def package_kind(first):
@@ -204,7 +118,10 @@ def main(argv=None):
 
     # The remote shell sees fixed program text only. No user path, version or
     # package bytes appear in the command, which OpenSSH sends through a shell.
-    command = shlex.join(["/bin/sh", "-c", RECEIVER])
+    try:
+        command = shlex.join(["/bin/sh", "-c", receiver()])
+    except (OSError, RuntimeError, ValueError):
+        return fail("No SSH connection. Place the matching trusted install-client.sh beside deploy-client.py.")
     header = f"{action.lower()}\n{digest}\n{args.version}\n".encode("ascii")
     try:
         result = subprocess.run(
