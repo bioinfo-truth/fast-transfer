@@ -32,6 +32,12 @@ ft=./dist/fast-transfer
 2. 明确不存在时，发送一次带 `If-None-Match: *`、长度和 SHA-256 校验值的 [PutObject](https://docs.aws.amazon.com/boto3/latest/reference/services/s3/client/put_object.html)。单文件上限为 5,000,000,000 字节，暂不支持分段上传。详见 [Amazon S3 单次上传限制](https://docs.aws.amazon.com/AmazonS3/latest/userguide/upload-objects.html)。
 3. 写入成功后重新 GET 全部内容。若并发写入触发 412，也只读取并核对现有对象。只有长度和 SHA-256 都吻合才报告 `verified`。ETag 和上传成功响应不足以确认完整性。兼容服务能否在并发场景中防止覆盖，取决于它是否正确实现[条件写入](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html)。
 
+## 脚本读取结果
+
+执行时结合退出码与 `status` 判断。计划和成功交付都会退出 0。只有 `status` 为 `verified` 才代表本次核对了全部远端对象。已存在且内容一致的对象计入 `existing`，也计入 `verified`。这些数字不代表收件人已经领取。签发下载链接需另行授权，参见[临时下载链接](local-links.md)。
+
+`ft local deliveries ./batch --json` 可查看脱敏摘要。同一任务以相同目标参数再次执行时沿用同一 `delivery_id`，每次仍会重新核实源文件和目标对象，保存最新摘要。失败或需要复核时，检查本次返回的 `files[].reason` 和 `status`。遇到 `review` 先核查远端，不要自动重试。部分交付不会回滚已写入的对象。
+
 ## 遇到异常
 
 | 错误码 | 处理建议 |
@@ -45,7 +51,7 @@ ft=./dist/fast-transfer
 ## 验收范围
 
 ```sh
-env -i PATH=/usr/bin:/bin /usr/bin/python3 -ISB tests/support/run_workflow_isolated.py test_local_s3
+env -i PATH=/usr/bin:/bin /usr/bin/python3 -ISB tests/support/run_workflow_isolated.py test_local_s3 test_deliver_cloud
 ```
 
 标准回归使用假客户端和合成数据。另已在禁网环境用 Boto3 1.40.0、Botocore 1.40.76 及模拟响应检查 SDK 参数、单次条件写入与重定向防重发。没有连接真实对象存储、使用真实凭据或验证具体服务商的权限、性能和费用。

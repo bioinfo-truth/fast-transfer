@@ -1,6 +1,7 @@
 """Explicit, auditable delivery of one local job. No implied publication."""
 
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import http.client
 import json
 import os
@@ -21,9 +22,11 @@ FIELDS = {
     "baidu": {"api", "token_file", "order"},
     "link": {"bucket", "prefix", "endpoint", "region", "ttl", "links_out"},
 }
+S3_READBACK = ("s3_readback_failed", "s3_readback_mismatch")
 UNKNOWN = {
     "ssh_publish_unknown",
     "s3_write_unknown",
+    *S3_READBACK,
     "delivery_directory_changed",
     "nas_mount_changed",
     "nas_mount_missing",
@@ -34,6 +37,13 @@ UNKNOWN = {
     "delivery_source_changed",
     "invalid_delivery_receipt",
     "delivery_file_changed",
+}
+HELD = ("checking", "in_progress", "review", "submission_unknown")
+COUNTS = ("total", "verified", "existing", "failed")
+REVIEW_REASONS = UNKNOWN | {
+    "links_output_unknown",
+    "link_expired_before_publication",
+    "operator_submission_unknown",
 }
 
 
@@ -66,6 +76,10 @@ def add_parser(sub, common):
     p.add_argument("--ttl", type=int, help="requested link lifetime in seconds (default 86400)")
     p.add_argument("--links-out", type=Path, help="new private file for signed links")
     p.add_argument("--apply", action="store_true", help="enable destination operations")
+    p.add_argument(
+        "--after-review", metavar="DELIVERY_ID",
+        help="retry a held delivery only after checking the destination (full ID, excludes orders)",
+    )
     p.add_argument(
         "--yes",
         "-y",
@@ -108,7 +122,6 @@ def _destination(job, args):
         require(args.bucket and args.prefix, "object_target_required")
         if kind == "link":
             require(args.links_out and args.endpoint, "links_output_and_endpoint_required")
-            require(not os.path.lexists(args.links_out), "report_output_exists")
             parent = args.links_out.parent.resolve(strict=True)
             require(".ft" not in parent.parts, "report_output_conflict")
             require(not parent.is_relative_to(job.root.resolve()), "report_output_conflict")
@@ -141,12 +154,28 @@ def _destination(job, args):
         require(client.valid_id(args.order), "invalid_order_id")
         client.connection(args.api).close()  # parse only; HTTPConnection is lazy
         target.update(api=args.api, order=args.order)
-    return kind, digest([job.id, kind, target]), identity
+    # Equivalent spellings and link options must not turn a held destination
+    # into a fresh one. Keep an exact legacy ID when upgrading an existing job.
+    legacy = digest([job.id, kind, target])
+    if kind in ("local", "nas"):
+        target["directory"] = str(dest)
+    if kind == "ssh":
+        target["host"] = args.host.lower()
+    target.pop("ttl", None)
+    for field in ("api", "endpoint"):
+        if field in target:
+            origin = target[field].rstrip("/").lower()
+            default = ":443" if origin.startswith("https://") else ":80"
+            target[field] = origin.removesuffix(default)
+    reference = digest([job.id, kind, target])
+    if legacy != reference and os.path.lexists(_path(job, legacy)):
+        require(not os.path.lexists(_path(job, reference)), "invalid_delivery_record")
+        reference = legacy
+    return kind, reference, identity
 
 
 def _authorize(args, kind, job, size, display):
     if not args.apply:
-        require(not args.yes, "apply_required")
         return False
     if args.yes:
         return True
@@ -203,20 +232,12 @@ def _apply_file(args, kind, entry, hashes, stream, identity):
     return local_s3.upload(stream, entry, hashes, **params)
 
 
-def _operator(args, job, result, path):
-    if os.path.lexists(path):
-        previous = read(path)
-        require(
-            isinstance(previous, dict)
-            and previous.get("delivery_id") == result["delivery_id"]
-            and previous.get("job_id") == job.id
-            and previous.get("order_id") == args.order,
-            "invalid_delivery_record",
-        )
-        if previous.get("status") in ("queued", "already_queued"):
-            result.update(status="already_queued", order_id=args.order, delivered=False)
-            return
-        raise InputProblem("operator_submission_unknown", "manual_review")
+def _operator(args, job, result, path, previous):
+    if previous is not None:
+        require(previous.get("order_id") == args.order, "invalid_delivery_record")
+        require(previous["status"] in ("queued", "already_queued"), "operator_submission_unknown")
+        result.update(status="already_queued", order_id=args.order, delivered=False)
+        return
     client.read_token(args.token_file)
     result.update(status="submission_unknown", order_id=args.order, delivered=False)
     save(path, result)
@@ -243,14 +264,22 @@ def _operator(args, job, result, path):
     save(path, result)
 
 
-def _apply(job, args, result, identity):
+def _apply(job, args, result, identity, previous):
     kind = result["destination"]
-    path = job.meta / ("delivery-" + result["delivery_id"] + ".json")
+    path = _path(job, result["delivery_id"])
     links = []
     with _verified(job) as (root, checks):
+        # A second process could have changed this receipt during confirmation
+        # or source verification. Check again under the exclusive worker lock.
+        require(_record(job, path, kind) == previous, "delivery_record_changed")
         if kind == "baidu":
-            _operator(args, job, result, path)
+            _operator(args, job, result, path, previous)
             return
+        history = previous.get("review_history", []) if previous else []
+        if args.after_review is not None:
+            history = [*history, _snapshot(previous)]
+        if history:
+            result["review_history"] = history
         result["status"] = "checking"
         save(path, result)
         for index, (entry, (hashes, stamp)) in enumerate(zip(job.entries, checks)):
@@ -332,6 +361,18 @@ def _apply(job, args, result, identity):
                 result["status"] = "review"
         elif kind == "link":
             try:
+                now = datetime.now(timezone.utc)
+                valid = all(
+                    datetime.fromisoformat(item["expires_at"].replace("Z", "+00:00")) > now
+                    for item in links
+                )
+            except (TypeError, ValueError, OverflowError):
+                valid = False
+            if not valid:
+                result.update(status="review", reason="link_expired_before_publication")
+                save(path, result)
+                return
+            try:
                 write_new(
                     args.links_out, json.dumps(dict(schema_version=1, files=links), indent=2) + "\n"
                 )
@@ -345,6 +386,89 @@ def _apply(job, args, result, identity):
         save(path, result)
 
 
+def _path(job, reference):
+    return job.meta / ("delivery-" + reference + ".json")
+
+
+def _valid_counts(record, total):
+    return (
+        isinstance(record, dict)
+        and record.get("total") == total
+        and all(type(record.get(k)) is int and 0 <= record[k] <= total for k in COUNTS)
+    )
+
+
+def _valid_review(row, total):
+    return (
+        _valid_counts(row, total)
+        and row.keys() <= {*COUNTS, "status", "index", "reason"}
+        and (
+            row.get("status") in HELD
+            or row.get("status") in ("partial", "failed") and row.get("reason") in S3_READBACK
+        )
+        and ("index" not in row or type(row["index"]) is int and 0 <= row["index"] < total)
+        and ("reason" not in row or isinstance(row["reason"], str) and row["reason"] in REVIEW_REASONS)
+    )
+
+
+def _record(job, path, kind=None):
+    try:
+        current = read(path)
+    except FileNotFoundError:
+        return None
+    total = len(job.entries)
+    require(
+        _valid_counts(current, total)
+        and current.get("job_id") == job.id
+        and current.get("delivery_id") == path.stem[9:]
+        and current.get("destination") in tuple(FIELDS)
+        and (kind is None or current["destination"] == kind)
+        and current.get("status") in (
+            *HELD, "partial", "failed", "verified", "links_issued", "queued", "already_queued"
+        )
+        and isinstance(current.get("review_history", []), list)
+        and all(_valid_review(item, total) for item in current.get("review_history", []))
+        and isinstance(current.get("files", []), list)
+        and len(current.get("files", [])) <= total,
+        "invalid_delivery_record",
+    )
+    for index, row in enumerate(current.get("files", [])):
+        require(
+            isinstance(row, dict)
+            and type(row.get("index")) is int
+            and row["index"] == index
+            and (row.get("status") in ("verified", "issued", "failed")
+                 or current["status"] in HELD and row.get("status") in ("unknown", "pending")),
+            "invalid_delivery_record",
+        )
+    return current
+
+
+def _held(record):
+    # Older clients counted failed post-PUT readbacks as ordinary failures
+    # and could then proceed to another object. Preserve the original status.
+    return record["status"] in HELD or (
+        record["status"] in ("partial", "failed")
+        and any(row.get("reason") in S3_READBACK for row in record.get("files", []))
+    )
+
+
+def _snapshot(record):
+    # Never copy a raw receipt, path, URL, provider error or arbitrary metadata
+    # into history. The index maps to the original manifest and local report.
+    summary = {k: record[k] for k in ("status", *COUNTS)}
+    reason = record.get("reason")
+    for row in record.get("files", []):
+        code = row.get("reason")
+        if row["status"] in ("pending", "unknown") or isinstance(code, str) and code in UNKNOWN:
+            summary["index"] = row["index"]
+            reason = code
+            break
+    if isinstance(reason, str) and reason in REVIEW_REASONS:
+        summary["reason"] = reason
+    return summary
+
+
 def receipts(job):
     """Only project non-sensitive totals, never a remote address or signed link."""
     rows = []
@@ -352,46 +476,32 @@ def receipts(job):
         for path in sorted(job.meta.glob("delivery-*.json")):
             if not re.fullmatch(r"delivery-[0-9a-f]{64}\.json", path.name):
                 continue
-            current = read(path)
-            require(
-                isinstance(current, dict)
-                and current.get("job_id") == job.id
-                and current.get("delivery_id") == path.stem[9:]
-                and current.get("destination") in tuple(FIELDS)
-                and current.get("status")
-                in (
-                    "checking",
-                    "in_progress",
-                    "review",
-                    "partial",
-                    "failed",
-                    "verified",
-                    "links_issued",
-                    "submission_unknown",
-                    "queued",
-                    "already_queued",
-                )
-                and all(
-                    type(current.get(k)) is int and 0 <= current[k] <= len(job.entries)
-                    for k in ("verified", "failed", "total", "existing")
-                ),
-                "invalid_delivery_record",
-            )
-            rows.append(
-                {
-                    k: current[k]
-                    for k in (
-                        "delivery_id",
-                        "destination",
-                        "status",
-                        "total",
-                        "verified",
-                        "existing",
-                        "failed",
-                    )
-                }
-            )
+            current = _record(job, path)
+            if current is None:
+                continue
+            row = {k: current[k] for k in ("delivery_id", "destination", "status", *COUNTS)}
+            if _held(current):
+                row["review"] = _snapshot(current)
+            if current.get("review_history"):
+                row["review_history"] = current["review_history"]
+            rows.append(row)
     return dict(schema_version=1, job_id=job.id, deliveries=rows)
+
+
+def _show_review(row):
+    review = row["review"]
+    print(f"   Delivery ID  {row['delivery_id']}")
+    if row["destination"] == "baidu":
+        print("   Check the original order with status ORDER_ID. Do not resubmit.")
+        return
+    detail = f"   Last saved  {review['status']}    {review['verified']}/{review['total']} verified"
+    if "index" in review:
+        detail += f"    file #{review['index'] + 1}"
+    print(detail)
+    if "reason" in review:
+        print("   " + review["reason"])
+    print("   Confirm the previous command has stopped. Check the destination and local report.")
+    print("   Only if another attempt is needed, add --after-review DELIVERY_ID to --apply.")
 
 
 def command(args, display, size):
@@ -406,8 +516,20 @@ def command(args, display, size):
                 print(
                     f"   {summary['destination']:<8} {summary['status']:<20} {summary['verified']}/{summary['total']} verified"
                 )
+                if summary.get("review"):
+                    _show_review(summary)
+                if summary.get("review_history"):
+                    print(f"   Prior reviews  {len(summary['review_history'])}    Details in --json")
         return 0
     kind, reference, identity = _destination(job, args)
+    require(args.apply or (not args.yes and args.after_review is None), "apply_required")
+    previous = _record(job, _path(job, reference), kind)
+    held = previous is not None and _held(previous)
+    if args.after_review is not None:
+        require(kind != "baidu", "operator_review_not_allowed")
+        require(held and args.after_review == reference, "delivery_review_mismatch")
+    if kind == "link" and (not held or args.after_review is not None):
+        require(not os.path.lexists(args.links_out), "report_output_exists")
     source = job.control("status")
     result = dict(
         schema_version=1,
@@ -428,31 +550,55 @@ def command(args, display, size):
         result.update(order_id=args.order, mode="operator_fetch")
     if kind == "link":
         result.update(ttl=args.ttl, links_written=0)
-    if _authorize(args, kind, job, size, display):
-        _apply(job, args, result, identity)
+    if held and args.after_review is None:
+        result["review"] = _snapshot(previous)
+        if args.apply:
+            result.update(
+                status="manual_review",
+                reason="operator_submission_unknown" if kind == "baidu" else "delivery_review_required",
+            )
+    elif _authorize(args, kind, job, size, display):
+        _apply(job, args, result, identity, previous)
+        if result["status"] in HELD:
+            result["review"] = _snapshot(result)
+    if not args.apply and source["state"] != "complete":
+        result["next_local_action"] = {
+            "ready": "run", "paused": "resume", "interrupted": "resume",
+            "failed": "retry", "partial": "retry",
+        }.get(source["state"], "status")
     if display.json:
         print(json.dumps(result), flush=True)
     else:
         print(display.title(f"{kind.upper()}  /  {result['status'].upper()}"))
+        source_label = "not started" if source["state"] == "ready" else source["state"]
         print(
-            f"   {result['total']} files    {size(result['total_bytes'])}    Source {source['state']}"
+            f"   {result['total']} files    {size(result['total_bytes'])}    Source {source_label}"
         )
         if kind == "baidu":
-            print(f"   Operator will fetch the reviewed manifest. Check status {args.order}")
-        if result["status"] == "planned":
+            print(f"   Operator order  {args.order}")
+        if "review" in result:
+            _show_review(result)
+        elif "next_local_action" in result:
+            handle = args.handle if args.handle.startswith("@") else "@" + job.id[:12]
+            print("   No delivery started. Complete the local job first.")
+            print(f"   Next  {display.program} local {result['next_local_action']} {handle}")
+        elif result["status"] == "planned":
             print(
                 "   No delivery started. Review the target, costs and sharing before --apply --yes."
             )
+        elif kind == "baidu":
+            print(f"   Check status {args.order}. Queuing does not confirm delivery.")
         elif kind == "link":
             print(f"   {result['links_written']} links written. Keep the output file private.")
         elif kind != "baidu":
             print(
                 f"   {result['verified']} verified    {result['existing']} already present    {result['failed']} failed"
             )
-        if result.get("reason"):
+        shown = result.get("review", {}).get("reason")
+        if result.get("reason") and result["reason"] != shown:
             print("   " + result["reason"])
         for row in result["files"]:
-            if row.get("reason"):
+            if row.get("reason") and row["reason"] != shown:
                 print(f"   #{row['index'] + 1}  {row['reason']}")
     return (
         0
