@@ -136,6 +136,49 @@ class Ranges(unittest.TestCase):
         self.job.execute("retry", record)
         self.assertTrue(seen and all(checking for _, checking in seen))
 
+    def test_malformed_checkpoint_is_isolated_on_fresh_run_and_resume(self):
+        from fast_transfer import local_report
+        from shutil import rmtree
+
+        for interrupted in (False, True):
+            with self.subTest(interrupted=interrupted):
+                self.setup_job()
+                entries = self.job.entries
+                spec = self.job.spec
+                second = dict(entries[0], name="second")
+                rmtree(self.dest)
+                local_jobs.submit_manifest(
+                    self.dest,
+                    dict(schema_version=2, scope="local", files=[entries[0], second]),
+                    len(PAYLOAD),
+                    60,
+                    transfer=spec["transfer"],
+                )
+                job = local_jobs.Job(self.dest)
+                if interrupted:
+                    with job.locked() as record:
+                        record.update(state="running", active=0)
+                        local_jobs.save(job.path, record)
+                self.note.write_text("{bad")
+                self.note.chmod(0o600)
+                self.stage.write_bytes(b"unknown owner")
+                self.stage.chmod(0o600)
+                result = job.execute("resume" if interrupted else "run")
+                self.assertEqual((result["state"], result["completed"]), ("partial", 1))
+                self.assertEqual(result["files"][0]["reason"], "invalid_range_checkpoint")
+                self.assertEqual(result["files"][1]["phase"], "verified")
+                self.assertEqual(self.stage.read_bytes(), b"unknown owner")
+                self.assertEqual(self.note.read_text(), "{bad")
+                self.assertEqual(local_report.verify(job)["completed"], 1)
+                calls_before = len(self.paths)
+                self.assertEqual(job.execute("retry")["state"], "partial")
+                self.assertEqual(len(self.paths), calls_before)
+                self.note.unlink()
+                self.stage.unlink()
+                self.assertEqual(job.execute("retry")["state"], "complete")
+                self.assertEqual((job.root / "second").read_bytes(), PAYLOAD)
+                rmtree(self.dest)
+
     def test_no_rate_before_a_measurement_interval_or_at_completion(self):
         progress = MagicMock()
         with patch("fast_transfer.local_jobs.time.monotonic", side_effect=[0, 0.1, 0.5, 1, 1.2]):

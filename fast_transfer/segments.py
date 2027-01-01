@@ -29,7 +29,12 @@ def _strong(value):
 
 
 def _note(job, entry):
-    note = read(marker(job, entry))
+    try:
+        note = read(marker(job, entry))
+    except (ValueError, RecursionError, OverflowError) as exc:
+        if isinstance(exc, InputProblem):
+            raise
+        raise InputProblem("invalid_range_checkpoint", "manual_review") from None
     require(
         isinstance(note, dict)
         and note.get("job_id") == job.id

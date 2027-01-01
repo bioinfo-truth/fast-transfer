@@ -476,7 +476,13 @@ class Job:
                 require(acquire(worker), "job_busy")
                 self.label()
                 require(row["state"] in allowed[action], "invalid_job_transition")
-                self.discard_active(row)
+                try:
+                    self.discard_active(row)
+                except (OSError, InputProblem):
+                    # A damaged interrupted file is rechecked below in its own
+                    # slot. Never delete an unrelated stage or block siblings.
+                    row.update(active=None, current_bytes=0)
+                    row.pop("bytes_per_second", None)
                 # Carry successful hashes across failed/paused rechecks, without
                 # crediting any file until this attempt actually verifies it.
                 receipts = row.setdefault("receipts", [None] * len(self.entries))
@@ -497,11 +503,17 @@ class Job:
                         break
                     from .segments import recover
 
-                    resumable = "transfer" in self.spec and recover(self, entry, keep=True)
-                    require(
-                        resumable or not os.path.lexists(self.parts / entry["name"]),
-                        "local_stage_conflict",
-                    )
+                    try:
+                        resumable = "transfer" in self.spec and recover(self, entry, keep=True)
+                        require(
+                            resumable or not os.path.lexists(self.parts / entry["name"]),
+                            "local_stage_conflict",
+                        )
+                    except (InputProblem, OSError) as exc:
+                        code = exc.code if isinstance(exc, InputProblem) else "local_stage_conflict"
+                        row["results"][index] = dict(reason=code)
+                        self.checkpoint(row)
+                        continue
                     previous = row["receipts"][index]
                     row.update(
                         active=index,
@@ -633,8 +645,10 @@ class Job:
                 with directory(self.root) as fd:
                     os.fsync(fd)
         finally:
-            from .segments import recover
+            from .segments import marker, recover
 
-            if not recover(self, entry):
+            if os.path.lexists(marker(self, entry)):
+                recover(self, entry)
+            else:
                 stage.unlink(missing_ok=True)
         return {key: result[key] for key in ("sha256", "md5")}
