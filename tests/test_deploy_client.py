@@ -33,8 +33,10 @@ if mode == "invalid-reply":
 body = sys.stdin.buffer.read()
 if mode == "tamper":
     body += b"changed"
-env = {"PATH": os.path.dirname(sys.executable) + ":" + os.defpath,
+env = {"PATH": os.environ.get("TARGET_PATH", os.path.dirname(sys.executable) + ":" + os.defpath),
        "HOME": os.environ["TARGET_HOME"]}
+if mode == "old-python":
+    env["PATH"] = os.environ["PATH"] + ":" + env["PATH"]
 # Model the remote shell locally, without forwarding arguments through our shell.
 proc = subprocess.run(["/bin/sh", "-c", args[-1]], input=body, env=env, cwd=env["HOME"])
 sys.exit(proc.returncode)
@@ -124,6 +126,16 @@ class Deployment(unittest.TestCase):
         self.assertFalse(self.log.exists())
         self.assertFalse(self.install.exists())
 
+    def test_rejects_incompatible_elf_before_ssh(self):
+        artifact = self.root / "unsupported"
+        for header in (
+            b"\x7fELF", b"\x7fELF\x02\x01\x01" + bytes(9) + b"\x03\x00\xb7\x00",
+            b"\x7fELF\x01\x01\x01" + bytes(9) + b"\x02\x00>\x00",
+        ):
+            artifact.write_bytes(header)
+            self.assertIn("x86_64", self.apply(artifact, code=2))
+        self.assertFalse(self.log.exists())
+
     def test_install_repeat_upgrade_and_explicit_rollback(self):
         preserved = [self.home / name for name in (
             ".local/bin/fast-transfer", ".local/state/fast-transfer/local-jobs/job.json",
@@ -164,6 +176,15 @@ class Deployment(unittest.TestCase):
         self.assertEqual(self.entry.readlink(), entry)
         self.assertFalse((self.install / ("ft-" + digest(self.other))).exists())
         self.assertFalse(list(self.install.glob(".stage-*")))
+
+    def test_zipapp_requires_supported_python_before_activation(self):
+        self.apply()
+        probe = self.bin / "python3"
+        probe.write_text("#!/bin/sh\nexit 1\n")
+        probe.chmod(0o700)
+        self.assertIn("Python 3.10", self.apply(self.other, mode="old-python", code=1))
+        self.assertEqual(digest(self.entry), digest(self.client))
+        self.assertFalse((self.install / ("ft-" + digest(self.other))).exists())
 
     def test_package_modified_during_version_probe_is_not_activated(self):
         self.apply()
