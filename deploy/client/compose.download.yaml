@@ -1,0 +1,6 @@
+# Explicit opt-in, layered after compose.yaml for one foreground download command.
+services:
+  ft:
+    network_mode: bridge
+    environment:
+      FT_CONTAINER_DOWNLOAD: "1"

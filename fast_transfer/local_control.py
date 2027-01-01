@@ -61,7 +61,14 @@ def indexed(job_id):
     return job
 
 
-def resolve(handle):
+def resolve(handle, *, repair_label=False):
+    job = _resolve(handle)
+    if not repair_label:
+        job.label()
+    return job
+
+
+def _resolve(handle):
     # '@' avoids interpreting a user directory named like a short ID as an order.
     if not handle.startswith("@"):
         return Job(Path(handle))
@@ -73,17 +80,25 @@ def resolve(handle):
     return indexed(matches[0])
 
 
-def overview(ids=None):
+def overview(ids=None, *, include_attempt=False):
     rows = []
     for key in registered_ids() if ids is None else ids:
         try:
-            snapshot = indexed(key).control("status")
+            job = indexed(key)
+            snapshot = (
+                job.control("status", include_attempt=True)
+                if include_attempt
+                else job.control("status")
+            )
             files = snapshot.pop("files")
             i = snapshot["active"]
             snapshot["active_name"] = files[i]["name"] if i is not None else None
             snapshot["active_phase"] = files[i]["phase"] if i is not None else None
             snapshot["active_size"] = files[i]["size"] if i is not None else None
-            snapshot["label"] = files[0]["name"]
+            if "label" in snapshot:
+                snapshot["custom_label"] = True
+            else:
+                snapshot["label"] = files[0]["name"]
             rows.append(snapshot)
         except (OSError, ValueError, RecursionError, OverflowError):
             # Stale entries are visible but never rebound to a replacement directory.
@@ -124,25 +139,24 @@ def background(job, action):
     reader, writer = os.pipe()
     try:
         try:
+            frozen = getattr(sys, "frozen", False)
+            launcher = (
+                [sys.executable, "__ft_worker"]
+                if frozen
+                else [sys.executable or "/proc/self/exe", "-ISB", "-c", program, source]
+            )
             proc = subprocess.Popen(
-                [
-                    sys.executable or "/proc/self/exe",
-                    "-ISB",
-                    "-c",
-                    program,
-                    source,
-                    str(job.root.absolute()),
-                    job.id,
-                    action,
-                    str(writer),
-                ],
+                [*launcher, str(job.root.absolute()), job.id, action, str(writer)],
                 start_new_session=True,
                 pass_fds=(writer,),
                 cwd="/",
                 env={
-                    k: os.environ[k]
-                    for k in ("PATH", "HOME", "LANG", "SSL_CERT_DIR", "SSL_CERT_FILE")
-                    if k in os.environ
+                    "PYINSTALLER_RESET_ENVIRONMENT": "1",
+                    **{
+                        k: os.environ[k]
+                        for k in ("PATH", "HOME", "LANG", "TMPDIR", "SSL_CERT_DIR", "SSL_CERT_FILE")
+                        if k in os.environ
+                    },
                 },
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
@@ -193,15 +207,20 @@ def show_list(result, display, size):
                 detail = f"      #{item['active'] + 1}  {size(item['current_bytes'])} / {size(item['active_size'])}  {item['active_name']}"
             else:
                 detail = "      " + item["label"]
-                if item["total"] > 1:
+                if item["total"] > 1 and not item.get("custom_label"):
                     detail += f"  +{item['total'] - 1} files"
-            if display.live and len(detail) > display.width:
-                detail = detail[: display.width - 3] + "..."
+            if display.live:
+                from .local_board import shorten
+
+                detail = shorten(detail, display.width)
             lines.append(detail)
+            if item.get("bytes_per_second"):
+                lines.append("      " + rate_line(item, size))
         else:
             lines.append(text.rstrip())
     if not rows:
         lines.append("   No registered jobs. Try local submit MANIFEST -o DIR")
+        lines.append(f"   Practice offline  {display.program} demo --local -o practice")
     display.frame(lines)
 
 
@@ -233,7 +252,21 @@ def watch_options(parser):
 def add_parser(sub, common):
     parser = sub.add_parser("local", parents=[common], help="manage a local manifest job")
     commands = parser.add_subparsers(dest="action", required=True)
+    from . import local_board, local_report
+
+    local_board.add_parser(commands, common)
+    local_report.add_parser(commands, common)
+    deliveries = commands.add_parser(
+        "deliveries", parents=[common], help="show saved delivery summaries"
+    )
+    deliveries.add_argument("handle", metavar="DIR|@ID")
     submit_cmd = commands.add_parser("submit", parents=[common], help="validate and save offline")
+    rename = commands.add_parser(
+        "label", parents=[common], help="name a local job for list, TUI and web"
+    )
+    rename.add_argument("handle", metavar="DIR|@ID")
+    rename.add_argument("label", metavar="NAME")
+    submit_cmd.add_argument("--label", metavar="NAME", help="short local display name")
     submit_cmd.add_argument("manifest", type=Path, metavar="MANIFEST")
     submit_cmd.add_argument("-o", "--output-dir", type=Path, required=True, metavar="DIR")
     submit_cmd.add_argument("--max-file-bytes", type=int, default=1024**3)
@@ -256,7 +289,10 @@ def add_parser(sub, common):
             watch_options(cmd)
         if name == "cancel":
             cmd.add_argument(
-                "--yes", "-y", action="store_true", help="skip interactive confirmation"
+                "--yes",
+                "-y",
+                action="store_true",
+                help="skip confirmation (prompt only on an interactive non-JSON terminal)",
             )
         if name in ("run", "resume", "retry"):
             cmd.add_argument(
@@ -269,6 +305,26 @@ def add_parser(sub, common):
 
 def command(args, display, size):
     action = args.action
+    if action == "label":
+        from .local_jobs import validate_label
+
+        job = resolve(args.handle, repair_label=True)
+        with job.locked():
+            save(job.meta / "label.json", dict(job_id=job.id, label=validate_label(args.label)))
+        show_job(job.control("status"), display, size)
+        return 0
+    if action == "deliveries":
+        from . import local_delivery
+
+        return local_delivery.command(args, display, size)
+    if action in ("verify", "report"):
+        from . import local_report
+
+        return local_report.command(args, display, size)
+    if action == "tui":
+        from . import local_board
+
+        return local_board.command(args, display, size)
     if action in ("list", "status"):
         require(1 <= args.interval <= 86400, "invalid_watch_interval")
         if action == "list":
@@ -286,7 +342,9 @@ def command(args, display, size):
             args.interval,
         )
     if action == "submit":
-        row = submit(args.output_dir, args.manifest, args.max_file_bytes, args.timeout)
+        row = submit(
+            args.output_dir, args.manifest, args.max_file_bytes, args.timeout, label=args.label
+        )
         try:
             register(Job(args.output_dir))
         except (OSError, ValueError):
@@ -317,21 +375,38 @@ def command(args, display, size):
                 print(f"   Watch  {display.program} local status @{job.id[:12]} --watch")
             return 0
         else:
-
-            def render(entry, n, index, checking):
-                verb = "Checking" if checking else "Downloading"
-                label = f"{verb}  {index + 1}/{len(job.entries)}  {entry['name']}"
-                display.frame(
-                    [
-                        display.title(label[: display.width - 22]),
-                        "   " + display.bar(n, entry["size"], display.width - 6),
-                        f"   {size(n)} / {size(entry['size'])}   {100 * n // entry['size']}%",
-                    ]
-                )
-
-            row = job.execute(action, render if display.live else None)
+            return foreground(job, action, display, size)
     show_job(row, display, size)
-    return 2 if action in ("run", "resume", "retry") and row["state"] != "complete" else 0
+    return 0
+
+
+def rate_line(row, size):
+    seconds = row["eta_seconds"]
+    hours, remainder = divmod(seconds, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    interval = f"{hours}h {minutes:02}m" if hours else f"{minutes:02}:{seconds:02}"
+    return f"{size(row['bytes_per_second'])}/s   File ETA {interval}"
+
+
+def foreground(job, action, display, size, *, warning=None):
+    def render(entry, n, index, checking):
+        verb = "Checking" if checking else "Downloading"
+        label = f"{verb}  {index + 1}/{len(job.entries)}  {entry['name']}"
+        lines = [
+            display.title(label[: display.width - 22]),
+            "   " + display.bar(n, entry["size"], display.width - 6),
+            f"   {size(n)} / {size(entry['size'])}   {100 * n // entry['size']}%",
+        ]
+        if job.rate:
+            left = (entry["size"] - n + job.rate - 1) // job.rate
+            lines.append("   " + rate_line(dict(bytes_per_second=job.rate, eta_seconds=left), size))
+        display.frame(lines)
+
+    row = job.execute(action, render if display.live else None)
+    if warning:
+        row["warning"] = warning
+    show_job(row, display, size)
+    return 0 if row["state"] == "complete" else 2
 
 
 def show_job(row, display, size):
@@ -344,12 +419,17 @@ def show_job(row, display, size):
             f"   {done}/{total} verified    {size(row['verified_bytes'])} / {size(row['total_bytes'])}",
             "   " + display.bar(row["verified_bytes"], row["total_bytes"], display.width - 6),
         ]
+        if row.get("label"):
+            lines.insert(1, "   " + row["label"])
+        if row.get("bytes_per_second"):
+            lines.append("   " + rate_line(row, size))
         if row.get("warning"):
             lines.append(
                 "   Job saved. Index unavailable. Use its directory or local register DIR."
             )
         handle = "DIR" if row.get("warning") else "@" + row["job_id"][:12]
         commands = {
+            "complete": ("Review recorded results", f"report {handle}"),
             "ready": ("Saved offline. Download has not started.", f"run {handle} -b"),
             "running": ("In progress", f"status {handle} --watch"),
             "paused": ("Paused", f"resume {handle} -b"),
@@ -358,6 +438,8 @@ def show_job(row, display, size):
             "partial": ("Recheck and recover missing files", f"retry {handle} -b"),
             "failed": ("Resolve the errors and retry", f"retry {handle} -b"),
         }
+        if any(file.get("reason") == "local_file_conflict" for file in row["files"]):
+            lines.append("   Inspect conflicting files and move them aside before retrying.")
         if row["state"] in commands:
             hint, cmd = commands[row["state"]]
             lines.extend(["   " + hint, f"   {display.program} local {cmd}"])

@@ -1,4 +1,33 @@
-# fast-transfer：公开生物数据代下载 MVP
+# fast-transfer
+
+从公开编号、数据库版本或 HTTPS 链接开始，在命令行审查清单，批量下载并核验文件。当前提供 [Linux x86_64 和 ARM64 单文件程序](docs/native-client.md)与 Linux Python 3.10+ 版本。下载到本机无需云盘账号，操作已有订单服务需要相应授权。
+
+```sh
+python3 -ISB scripts/build-client.py --output ./ft
+./ft doctor
+./ft demo --local
+./ft jobs
+./ft board --once
+```
+
+上面的命令不联网。首次使用可按[离线练习](docs/local-quickstart.md)创建并核对一个小任务。
+
+| 我想做什么 | 入口 |
+| --- | --- |
+| 预览数据来源、只导出元数据、获取文件 | [plan 和 get](docs/source-plans.md) · [本地版本目录](docs/local-catalog.md) |
+| 查看进度、暂停、补传或取消 | [本地任务](docs/local-jobs.md) · [全屏看板](docs/local-board.md) |
+| 浏览器里筛选任务、查看异常 | [本机 Web 控制台](docs/local-web.md) |
+| 独立复验、导出 TSV 和 JSON | [核验与报告](docs/local-report.md) |
+| 大文件恢复与故障切换 | [分段下载与镜像](docs/local-ranges.md) |
+| 把核验结果送到另一处 | [六种交付方式](docs/local-delivery.md) |
+| 本机安装或回到旧版 | [免 Python 安装脚本](docs/install-client.md) · [制作离线部署包](docs/client-bundle.md) |
+| 部署到另一台机器 | [SSH 安装与回滚](docs/deploy-client.md) · [Docker Compose](deploy/client/README.md) |
+| 接入 AI 助手 | [本机 MCP 服务](docs/local-mcp.md) |
+
+[![本机控制台界面，演示数据为合成文件](docs/images/fast-transfer-console.png)](docs/local-web.md)
+
+## 既有人工交付 MVP
+
 
 面向中国境内用户，提供海外公开HTTPS数据的代下载和百度网盘交付。首版由操作人员人工录单、审核manifest、串行执行、官方API上传与完整回读、境内原生分享，并记录本人领取；淘宝、支付、项目号解析、多用户并发和无限流式传输不作为前置。
 

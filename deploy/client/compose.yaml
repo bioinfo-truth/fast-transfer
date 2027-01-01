@@ -1,0 +1,39 @@
+name: fast-transfer-client
+services:
+  ft:
+    image: fast-transfer-client:local
+    pull_policy: never
+    build:
+      context: ./image
+      network: none
+    user: "${FT_UID:?set FT_UID}:${FT_GID:?set FT_GID}"
+    init: true
+    restart: "no"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges=true"]
+    working_dir: /jobs
+    environment:
+      HOME: /state
+      XDG_STATE_HOME: /state
+      FT_CONTAINER_DOWNLOAD: "0"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16777216,mode=1777
+    volumes:
+      - type: bind
+        source: "${FT_WORKSPACE:?set FT_WORKSPACE}/input"
+        target: /input
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${FT_WORKSPACE:?set FT_WORKSPACE}/jobs"
+        target: /jobs
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${FT_WORKSPACE:?set FT_WORKSPACE}/state"
+        target: /state
+        bind:
+          create_host_path: false
