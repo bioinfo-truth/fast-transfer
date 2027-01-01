@@ -92,6 +92,60 @@ class Ranges(unittest.TestCase):
 
         return self.job.execute("run", observer)
 
+    def test_speed_and_eta_exclude_previous_attempt_and_local_recheck(self):
+        from fast_transfer import local_control, local_board, local_mcp, cli
+
+        self.setup_job()
+        self.assertEqual(self.interrupt()["state"], "paused")
+        offset = local_jobs.read(self.note)["offset"]
+        seen = []
+        clock = [100.0]
+
+        def advance(*args):
+            clock[0] += 1.0
+
+        def record(entry, n, index, checking):
+            row = self.job.control("status")
+            self.assertEqual(row["current_bytes"], n)
+            if checking:
+                self.assertNotIn("bytes_per_second", row)
+                self.assertEqual(row["files"][0]["phase"], "checking")
+            elif offset < n < len(PAYLOAD):
+                # A pending range may cause an extra progress tick before its
+                # bytes are committed. Count only the observed prefix delta.
+                rate = int((n - offset) / (clock[0] - 100))
+                self.assertEqual(row["bytes_per_second"], rate)
+                self.assertEqual(row["eta_seconds"], (len(PAYLOAD) - n + rate - 1) // rate)
+                self.assertEqual(local_mcp.snapshot(row)["bytes_per_second"], rate)
+                line = local_control.rate_line(row, cli.size)
+                rows, _ = local_board.details(
+                    dict(row, label="sample", active_size=len(PAYLOAD)), cli.size, 80, False
+                )
+                self.assertIn(line, [r[1] for r in rows])
+            seen.append((n, checking))
+
+        self.fault = advance
+        with patch("fast_transfer.local_jobs.time.monotonic", side_effect=lambda: clock[0]):
+            result = self.job.execute("resume", record)
+        self.assertEqual(seen[0], (offset, True))
+        self.assertEqual(result["state"], "complete")
+        self.assertNotIn("bytes_per_second", result)
+        self.assertNotIn("eta_seconds", result)
+        self.assertEqual(result["files"][0]["transfer"]["resumed_bytes"], offset)
+        seen.clear()
+        self.job.execute("retry", record)
+        self.assertTrue(seen and all(checking for _, checking in seen))
+
+    def test_no_rate_before_a_measurement_interval_or_at_completion(self):
+        progress = MagicMock()
+        with patch("fast_transfer.local_jobs.time.monotonic", side_effect=[0, 0.1, 0.5, 1, 1.2]):
+            meter = local_jobs.TransferProgress(100, progress)
+            meter(10)
+            meter(20)
+            meter(41)
+            meter(100)
+        self.assertEqual([c.kwargs["rate"] for c in progress.call_args_list], [None, 40, 41, None])
+
     def test_confirmed_prefix_survives_pause_and_crash_tail_is_truncated(self):
         self.setup_job()
         self.assertEqual(self.interrupt()["state"], "paused")

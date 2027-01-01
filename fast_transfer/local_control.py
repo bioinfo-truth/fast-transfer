@@ -214,6 +214,8 @@ def show_list(result, display, size):
 
                 detail = shorten(detail, display.width)
             lines.append(detail)
+            if item.get("bytes_per_second"):
+                lines.append("      " + rate_line(item, size))
         else:
             lines.append(text.rstrip())
     if not rows:
@@ -378,17 +380,27 @@ def command(args, display, size):
     return 0
 
 
+def rate_line(row, size):
+    seconds = row["eta_seconds"]
+    hours, remainder = divmod(seconds, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    interval = f"{hours}h {minutes:02}m" if hours else f"{minutes:02}:{seconds:02}"
+    return f"{size(row['bytes_per_second'])}/s   File ETA {interval}"
+
+
 def foreground(job, action, display, size, *, warning=None):
     def render(entry, n, index, checking):
         verb = "Checking" if checking else "Downloading"
         label = f"{verb}  {index + 1}/{len(job.entries)}  {entry['name']}"
-        display.frame(
-            [
-                display.title(label[: display.width - 22]),
-                "   " + display.bar(n, entry["size"], display.width - 6),
-                f"   {size(n)} / {size(entry['size'])}   {100 * n // entry['size']}%",
-            ]
-        )
+        lines = [
+            display.title(label[: display.width - 22]),
+            "   " + display.bar(n, entry["size"], display.width - 6),
+            f"   {size(n)} / {size(entry['size'])}   {100 * n // entry['size']}%",
+        ]
+        if job.rate:
+            left = (entry["size"] - n + job.rate - 1) // job.rate
+            lines.append("   " + rate_line(dict(bytes_per_second=job.rate, eta_seconds=left), size))
+        display.frame(lines)
 
     row = job.execute(action, render if display.live else None)
     if warning:
@@ -409,6 +421,8 @@ def show_job(row, display, size):
         ]
         if row.get("label"):
             lines.insert(1, "   " + row["label"])
+        if row.get("bytes_per_second"):
+            lines.append("   " + rate_line(row, size))
         if row.get("warning"):
             lines.append(
                 "   Job saved. Index unavailable. Use its directory or local register DIR."

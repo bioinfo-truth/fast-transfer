@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from . import download, segments
 from .intake import InputProblem, load_manifest, public_url
-from .local_jobs import digest, read, require, save
+from .local_jobs import TransferProgress, digest, read, require, save
 from .safe_http import SourceHTTPStatus
 
 DEFAULT = dict(connections=3, chunk_bytes=4 * 1024**2, retries=2, route="auto", mirrors={})
@@ -205,6 +205,7 @@ def transfer(job, entry, stage, progress):
         index, url = order[attempt % len(order)]
         started = time.monotonic()
         result = None
+        measured = TransferProgress(entry["size"], progress)
         try:
             if large:
                 try:
@@ -213,7 +214,7 @@ def transfer(job, entry, stage, progress):
                         entry,
                         url,
                         deadline,
-                        progress,
+                        measured,
                         chunk=chunk,
                         connections=config["connections"],
                     )
@@ -228,7 +229,7 @@ def transfer(job, entry, stage, progress):
                     stage,
                     job.spec["max_file_bytes"],
                     timeout=remaining,
-                    progress=progress,
+                    progress=measured,
                     local_only=job.spec["manifest"]["schema_version"] == 2,
                     transport_url=url,
                 )

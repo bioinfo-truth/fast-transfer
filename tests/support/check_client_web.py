@@ -66,6 +66,8 @@ def fixture(root, alias, count, mode, number, locks):
                 state="running",
                 active=2,
                 current_bytes=224000,
+                checking=False,
+                bytes_per_second=65536,
                 results=row["results"][:2] + [None] * (count - 2),
             )
             local_jobs.save(job.path, row)
@@ -160,6 +162,9 @@ def run(args, root, locks):
                     has_text=jobs[index].spec["label"]
                 ).wait_for()
 
+            select(0)
+            page.locator("#detail .explain").filter(has_text="本文件预计还需").wait_for()
+            assert "KiB/s" in page.locator("#detail .explain").inner_text()
             select(1)
             page.locator("#detail .problem").wait_for()
             for width, height in [(1440, 940), (1130, 840), (822, 1080), (390, 844), (320, 700)]:

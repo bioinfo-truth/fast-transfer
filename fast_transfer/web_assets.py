@@ -380,6 +380,11 @@ function renderDetail(job){
     hint=message+(v.failed?"请先核对异常文件，补齐后再次复验。":"本次复验未发现异常。");
   }
   if(job.active!==null){const f=job.files[job.active];hint=states[f.phase]+" · "+f.name+"  "+bytes(job.current_bytes)+" / "+bytes(f.size);}
+  if(job.bytes_per_second){
+    const seconds=job.eta_seconds;
+    const remain=seconds>3600?Math.ceil(seconds/3600)+" 小时":seconds>90?Math.ceil(seconds/60)+" 分钟":seconds+" 秒";
+    hint+=" · "+bytes(job.bytes_per_second)+"/s · 本文件预计还需 "+remain;
+  }
   frag.append(make("div","explain"+(attention.has(job.state)?" care":""),hint));
   if(job.actions.length){
     const bar=make("div","actions");

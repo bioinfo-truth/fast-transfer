@@ -253,6 +253,8 @@ def details(row, size, width, unicode, error=None):
         lines.append(("text", shorten(f"{label} #{row['active'] + 1}  {name}", width)))
         if row.get("active_size"):
             lines.append(("text", meter("Current ", row["current_bytes"], row["active_size"], size, width, unicode)))
+        if row.get("bytes_per_second"):
+            lines.append(("verified", shorten(local.rate_line(row, size), width)))
     elif row.get("interrupted_file") is not None:
         lines.append(("warn", f"Stopped at #{row['interrupted_file'] + 1}  {size(row['current_bytes'])} read"))
     hint = HINTS[row["state"]]

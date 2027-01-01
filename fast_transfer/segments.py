@@ -153,7 +153,7 @@ def _restore(stream, note, md5, sha, progress):
         left -= len(data)
         md5.update(data)
         sha.update(data)
-        progress(note["offset"] - left)
+        progress(note["offset"] - left, restoring=True)
     end = os.fstat(stream.fileno())
     require(
         sha.hexdigest() == note["sha256"] and end.st_ctime_ns == info.st_ctime_ns,

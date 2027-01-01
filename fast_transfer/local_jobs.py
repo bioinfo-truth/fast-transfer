@@ -211,6 +211,29 @@ def submit_manifest(
     return initial
 
 
+class TransferProgress:
+    """Per-attempt effective rate. Never credit bytes reread from a checkpoint."""
+
+    def __init__(self, total, progress):
+        self.total = total
+        self.progress = progress
+        self.started = time.monotonic()
+        self.base = 0
+
+    def __call__(self, count, *, force=False, restoring=False):
+        now = time.monotonic()
+        if restoring:
+            self.base = count
+            self.started = now
+        elapsed = now - self.started
+        rate = None
+        if self.base < count < self.total and elapsed >= 0.25:
+            value = int((count - self.base) / elapsed)
+            if 0 < value < 2**60:
+                rate = value
+        self.progress(count, force=force, reading=restoring, rate=rate)
+
+
 def view(entries, state):
     interrupted = state["state"] in ("interrupted", "cancel_pending")
     rows = []
@@ -235,7 +258,13 @@ def view(entries, state):
         if stats and phase == "verified":
             rows[-1]["transfer"] = stats
     verified = [r for r in rows if r["phase"] == "verified"]
+    speed = {}
+    if state["state"] == "running" and state.get("bytes_per_second"):
+        rate = state["bytes_per_second"]
+        left = entries[state["active"]]["size"] - state["current_bytes"]
+        speed = dict(bytes_per_second=rate, eta_seconds=(left + rate - 1) // rate)
     return dict(
+        **speed,
         schema_version=1,
         job_id=state["job_id"],
         state=state["state"],
@@ -262,6 +291,7 @@ class Job:
         self.entries = check_spec(self.spec)
         self.id = digest(self.spec)
         self._checkpoint = None
+        self.rate = None
 
     def label(self):
         try:
@@ -334,6 +364,15 @@ class Job:
             else:
                 require(row["current_bytes"] == 0)
             require(type(row.get("checking", False)) is bool)
+            if "bytes_per_second" in row:
+                rate = row["bytes_per_second"]
+                require(
+                    type(rate) is int
+                    and 0 < rate < 2**60
+                    and row["active"] is not None
+                    and not row.get("checking")
+                    and 0 < row["current_bytes"] < self.entries[row["active"]]["size"]
+                )
             require(type(row.get("attempt", 0)) is int and row.get("attempt", 0) >= 0)
             if "receipts" in row:
                 previous = row["receipts"]
@@ -424,6 +463,7 @@ class Job:
             if not recover(self, entry, keep=True):
                 (self.parts / entry["name"]).unlink(missing_ok=True)
         row.update(active=None, current_bytes=0)
+        row.pop("bytes_per_second", None)
 
     def execute(self, action, observe=None, *, started=None):
         allowed = {
@@ -485,6 +525,7 @@ class Job:
                         if self.last_transfer:
                             row.setdefault("transfers", {})[str(index)] = self.last_transfer
                     row.update(active=None, current_bytes=0)
+                    row.pop("bytes_per_second", None)
                     self.checkpoint(row)
             with self.locked(worker=True) as row:
                 self.discard_active(row)
@@ -507,7 +548,7 @@ class Job:
         stage = self.parts / entry["name"]
         last = None
 
-        def progress(n, *, force=False):
+        def progress(n, *, force=False, reading=False, rate=None):
             nonlocal last
             now = time.monotonic()
             if not force and last is not None and now - last < 0.5 and n < entry["size"]:
@@ -515,10 +556,15 @@ class Job:
             with self.locked(worker=True) as row:
                 if row["state"] != "running":
                     raise StopRequested
-                row["current_bytes"] = n
+                row.update(current_bytes=n, checking=reading)
+                if rate:
+                    row["bytes_per_second"] = rate
+                else:
+                    row.pop("bytes_per_second", None)
                 self.checkpoint(row)
             if observe:
-                observe(entry, n, row["active"], target.exists())
+                self.rate = rate
+                observe(entry, n, row["active"], reading)
             last = now
 
         # A crash can leave a published file without its receipt. Rehash it
@@ -541,7 +587,7 @@ class Job:
                 while block := f.read(1024**2):
                     md5.update(block)
                     sha.update(block)
-                    progress(f.tell())
+                    progress(f.tell(), reading=True)
                 end = target.lstat()
                 require(
                     os.path.samestat(info, end) and info.st_ctime_ns == end.st_ctime_ns,
@@ -572,7 +618,7 @@ class Job:
                 stage,
                 self.spec["max_file_bytes"],
                 timeout=self.spec["timeout"],
-                progress=progress,
+                progress=TransferProgress(entry["size"], progress),
                 local_only=self.spec["manifest"]["schema_version"] == 2,
             )
         try:
