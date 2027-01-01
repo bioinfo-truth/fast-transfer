@@ -31,7 +31,8 @@ def assess_local(manifest):
                 "reasons": ["too_many_local_files"],
                 "files": [],
             }
-    return assess(manifest, max_files=LOCAL_FILES)
+    local_only = isinstance(manifest, dict) and manifest.get("schema_version") == 2
+    return assess(manifest, max_files=LOCAL_FILES, local_only=local_only)
 
 
 def local_manifest(path):
@@ -118,14 +119,21 @@ def check_spec(spec):
 
 
 def submit(root, manifest, limit, timeout):
+    return submit_manifest(root, local_manifest(manifest), limit, timeout)
+
+
+def submit_manifest(root, manifest, limit, timeout, *, provenance=None, metadata=None):
     spec = dict(
         version=1,
         nonce=secrets.token_hex(16),
-        manifest=local_manifest(manifest),
+        manifest=manifest,
         max_file_bytes=limit,
         timeout=timeout,
     )
+    if provenance:
+        spec["provenance"] = provenance
     entries = check_spec(spec)
+    require(len(json.dumps(spec).encode()) <= 2 * LOCAL_BYTES, "manifest_too_large")
     preflight_workspace(root.parent)
     root.mkdir(mode=0o700)
     meta = root / ".ft"
@@ -142,6 +150,8 @@ def submit(root, manifest, limit, timeout):
         meta.rmdir()
         root.rmdir()
         raise
+    if metadata is not None:
+        save(meta / "metadata.json", metadata)
     save(meta / "spec.json", spec)
     state = dict(
         job_id=digest(spec),
@@ -456,6 +466,7 @@ class Job:
             self.spec["max_file_bytes"],
             timeout=self.spec["timeout"],
             progress=progress,
+            local_only=self.spec["manifest"]["schema_version"] == 2,
         )
         try:
             with self.locked(worker=True) as row:

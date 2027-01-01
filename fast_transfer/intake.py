@@ -63,10 +63,43 @@ def _text(value):
     return isinstance(value, str) and 0 < len(value) <= 1000 and all(ord(c) >= 32 for c in value)
 
 
-def assess(manifest, *, max_files=MAX_FILES):
+def _local_source(source, entry, add):
+    """Local-use provenance never implies a redistribution grant."""
+    common = {'access', 'record_url', 'version', 'kind', 'checksum_origin'}
+    kind = source.get('kind')
+    if kind == 'ena':
+        from .ena import RECORD_ROOT, RUN, _file_url
+        common.update({'study_accession', 'sample_accession', 'run_accession', 'file_type'})
+        run = source.get('run_accession')
+        if (not isinstance(run, str) or not RUN.fullmatch(run)
+                or source.get('record_url') != RECORD_ROOT + run
+                or source.get('checksum_origin') != 'ena_file_report'
+                or not entry.get('md5') or source.get('file_type') not in ('fastq', 'sra')
+                or any(not isinstance(source.get(k), str) or not re.fullmatch('[A-Z]+[0-9]{1,18}', source[k])
+                       for k in ('sample_accession', 'study_accession'))):
+            add('invalid_ena_provenance')
+        elif isinstance(entry.get('url'), str):
+            try:
+                url, name = _file_url(entry['url'], run, source['file_type'])
+                if url != entry['url'] or name != entry.get('name'):
+                    add('ena_filename_mismatch')
+            except InputProblem:
+                add('invalid_ena_file_url')
+    elif kind == 'https':
+        if source.get('checksum_origin') != 'provided' or source.get('record_url') != entry.get('url'):
+            add('invalid_link_provenance')
+    else:
+        add('invalid_source_kind')
+    if set(source) - common:
+        add('unknown_source_fields')
+
+
+def assess(manifest, *, max_files=MAX_FILES, local_only=False):
     """Return safe reason codes; accepted means intake-ready, never delivered."""
-    if (not isinstance(manifest, dict) or set(manifest) - {'schema_version', 'files'}
-            or type(manifest.get('schema_version')) is not int or manifest['schema_version'] != 1
+    allowed = {'schema_version', 'files', 'scope'} if local_only else {'schema_version', 'files'}
+    if (not isinstance(manifest, dict) or set(manifest) - allowed
+            or (local_only and manifest.get('scope') != 'local')
+            or type(manifest.get('schema_version')) is not int or manifest['schema_version'] != (2 if local_only else 1)
             or not isinstance(manifest.get('files'), list)
             or not 1 <= len(manifest['files']) <= max_files):
         return {'status': 'rejected', 'reasons': ['invalid_manifest'], 'files': []}
@@ -107,7 +140,9 @@ def assess(manifest, *, max_files=MAX_FILES):
             if not isinstance(source, dict):
                 add('source_provenance_required', 'manual_review')
             else:
-                if set(source) - {'access', 'record_url', 'version', 'checksum_url', 'redistribution'}:
+                if local_only:
+                    _local_source(source, entry, add)
+                elif set(source) - {'access', 'record_url', 'version', 'checksum_url', 'redistribution'}:
                     add('unknown_source_fields')
                 if source.get('access') == 'controlled':
                     add('controlled_access_not_supported')
@@ -115,7 +150,7 @@ def assess(manifest, *, max_files=MAX_FILES):
                     add('public_access_review_required', 'manual_review')
                 if not _text(source.get('version')):
                     add('source_version_required', 'manual_review')
-                for field in ('record_url', 'checksum_url'):
+                for field in (('record_url',) if local_only else ('record_url', 'checksum_url')):
                     if field not in source:
                         add(field + '_required', 'manual_review')
                     else:
@@ -124,7 +159,9 @@ def assess(manifest, *, max_files=MAX_FILES):
                         except InputProblem:
                             add('invalid_' + field)
                 rights = source.get('redistribution')
-                if not isinstance(rights, dict):
+                if local_only:
+                    pass  # Explicitly local-only. Forwarding as a private order is rejected.
+                elif not isinstance(rights, dict):
                     add('redistribution_review_required', 'manual_review')
                 else:
                     if set(rights) - {'status', 'basis_url', 'note'}:

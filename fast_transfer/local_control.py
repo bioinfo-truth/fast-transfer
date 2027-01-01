@@ -259,7 +259,7 @@ def add_parser(sub, common):
             watch_options(cmd)
         if name == "cancel":
             cmd.add_argument(
-                "--yes", "-y", action="store_true", help="skip interactive confirmation"
+                "--yes", "-y", action="store_true", help="skip confirmation (prompt only on an interactive non-JSON terminal)"
             )
         if name in ("run", "resume", "retry"):
             cmd.add_argument(
@@ -327,20 +327,28 @@ def command(args, display, size):
             return 0
         else:
 
-            def render(entry, n, index, checking):
-                verb = "Checking" if checking else "Downloading"
-                label = f"{verb}  {index + 1}/{len(job.entries)}  {entry['name']}"
-                display.frame(
-                    [
-                        display.title(label[: display.width - 22]),
-                        "   " + display.bar(n, entry["size"], display.width - 6),
-                        f"   {size(n)} / {size(entry['size'])}   {100 * n // entry['size']}%",
-                    ]
-                )
-
-            row = job.execute(action, render if display.live else None)
+            return foreground(job, action, display, size)
     show_job(row, display, size)
-    return 2 if action in ("run", "resume", "retry") and row["state"] != "complete" else 0
+    return 0
+
+
+def foreground(job, action, display, size, *, warning=None):
+    def render(entry, n, index, checking):
+        verb = "Checking" if checking else "Downloading"
+        label = f"{verb}  {index + 1}/{len(job.entries)}  {entry['name']}"
+        display.frame(
+            [
+                display.title(label[: display.width - 22]),
+                "   " + display.bar(n, entry["size"], display.width - 6),
+                f"   {size(n)} / {size(entry['size'])}   {100 * n // entry['size']}%",
+            ]
+        )
+
+    row = job.execute(action, render if display.live else None)
+    if warning:
+        row["warning"] = warning
+    show_job(row, display, size)
+    return 0 if row["state"] == "complete" else 2
 
 
 def show_job(row, display, size):
@@ -368,6 +376,8 @@ def show_job(row, display, size):
             "partial": ("Recheck and recover missing files", f"retry {handle} -b"),
             "failed": ("Resolve the errors and retry", f"retry {handle} -b"),
         }
+        if any(file.get("reason") == "local_file_conflict" for file in row["files"]):
+            lines.append("   Inspect conflicting files and move them aside before retrying.")
         if row["state"] in commands:
             hint, cmd = commands[row["state"]]
             lines.extend(["   " + hint, f"   {display.program} local {cmd}"])

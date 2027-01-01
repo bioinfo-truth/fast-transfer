@@ -228,6 +228,42 @@ class LocalReport(unittest.TestCase):
         self.assertEqual(dest.read_text(), result)
         self.assertEqual(json.loads(result)["files"][0]["path"], str(self.output / entry(0)["name"]))
 
+    def test_only_known_provenance_fields_can_reach_a_report(self):
+        origin = dict(
+            kind="catalog", accession="tables@v1", retrieved_at="2026-12-01T12:00:00Z",
+            url="https://example.invalid/private", note="PRIVATE NOTE",
+        )
+        local_jobs.submit_manifest(self.output, dict(schema_version=1, files=[entry(0)]),
+                                   1024, 30, provenance=origin)
+        job = local_jobs.Job(self.output)
+        result = local_report.report(job)
+        self.assertEqual(result["manifest_sha256"], local_jobs.digest(job.spec["manifest"]))
+        self.assertEqual(result["provenance"], dict(
+            kind="catalog", accession="tables@v1", retrieved_at="2026-12-01T12:00:00Z",
+        ))
+        tsv = local_report._tsv(result)
+        self.assertIn("tables@v1", tsv)
+        self.assertNotIn("example.invalid", tsv)
+        link = entry(1)
+        link["source"] = dict(kind="https", checksum_origin="provided", access="public",
+                              record_url=link["url"], version="edited")
+        origin = dict(kind="https", accession="https://example.invalid/private")
+        local_jobs.submit_manifest(self.root / "link", dict(schema_version=2, scope="local", files=[link]),
+                                   1024, 30, provenance=origin)
+        linked = local_report.report(local_jobs.Job(self.root / "link"))
+        self.assertEqual(linked["provenance"], {"kind": "https"})
+        self.assertEqual(linked["files"][0]["checksum_origin"], "provided")
+        self.assertNotIn("https://", json.dumps(linked))
+        metadata = entry(0)
+        metadata["source"].update(
+            run_accession="RUN_001", study_accession="GROUP_009", sample_accession="SAMPLE_012",
+            file_type="text", private_note="PRIVATE NOTE",
+        )
+        projected = local_report.source_metadata(metadata)
+        self.assertEqual(projected["run_accession"], "RUN_001")
+        self.assertEqual(projected["file_type"], "text")
+        self.assertNotIn("PRIVATE NOTE", json.dumps(projected))
+
     def test_export_never_overwrites_existing_files_or_internal_job_paths(self):
         job = self.submit([entry(0)])
         existing = self.root / "existing"

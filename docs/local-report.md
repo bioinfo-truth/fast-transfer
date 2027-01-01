@@ -36,6 +36,8 @@ ft=./dist/fast-transfer
 
 JSON 的 `schema_version` 为 1。`mode` 区分 `report` 与 `verify`，`generated_at` 为报告生成的 UTC 时间。`recorded_state` 是读取时的任务状态，`state` 是本报告的结论。`total`、`completed`、`failed`、`total_bytes`、`verified_bytes` 描述文件数和字节数。
 
-每个文件包含 `name`、`path`、预期字节数 `size`、`source_version` 和源方摘要 `source_checksums`。TSV 将源方摘要拆成 `source_md5` 与 `source_sha256`。已通过的文件另列本机计算的 `md5` 和 `sha256`。本机同时计算两种摘要，源方可能只提供其中一种。复验会核对源方提供的全部摘要和已有成功收据。原来的 `recorded_phase`、`recorded_reason` 与本次的 `phase`、`reason` 分开记录。
+`manifest_sha256` 是规范化后的任务清单摘要，可与[本地版本目录](local-catalog.md)中的摘要核对。任务有来源记录时，`provenance` 可包含类型 `kind`、目录引用或公开编号 `accession` 和获取时间 `retrieved_at`。旧任务可能没有这些字段。TSV 将这三个字段分列。清单中已有的 `study_accession`、`sample_accession`、`run_accession`、`file_type` 会按文件保留，缺失值不做推断。
+
+每项的 `checksum_origin` 标明校验值来自已审核清单（`reviewed_manifest`）、用户输入（`provided`）或 ENA 文件报告（`ena_file_report`）。每个文件包含 `name`、`path`、预期字节数 `size`、`source_version` 和源方摘要 `source_checksums`。TSV 将源方摘要拆成 `source_md5` 与 `source_sha256`。已通过的文件另列本机计算的 `md5` 和 `sha256`。本机同时计算两种摘要，源方可能只提供其中一种。复验会核对源方提供的全部摘要和已有成功收据。原来的 `recorded_phase`、`recorded_reason` 与本次的 `phase`、`reason` 分开记录。
 
 成功读取上次记录时 `report` 退出码为 0。`verify` 全部通过返回 0，存在缺项或冲突时返回 2，故障报告仍可导出。输入被拒绝或导出失败时请检查错误对象中的 `reason`。

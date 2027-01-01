@@ -10,14 +10,19 @@ import sys
 import time
 from pathlib import Path
 
-from .intake import InputProblem, load_manifest, require_accepted
+from .intake import InputProblem, assess, load_manifest, require_accepted
 from .safe_http import open_public
 from .space import (BackendNeeds, SpaceGuard, SpaceProblem, RESERVE,
                     SOURCE_OVERHEAD, preflight_workspace)
 
 
-def download_verified(entry, path, max_bytes, reserve=RESERVE, timeout=300, space_guard=None, *, progress=None):
-    require_accepted({'schema_version': 1, 'files': [entry]})
+def download_verified(entry, path, max_bytes, reserve=RESERVE, timeout=300, space_guard=None, *, progress=None, local_only=False):
+    if local_only:
+        report = assess({'schema_version': 2, 'scope': 'local', 'files': [entry]}, local_only=True)
+        if report['status'] != 'accepted':
+            raise InputProblem('intake_' + report['status'], report['status'])
+    else:
+        require_accepted({'schema_version': 1, 'files': [entry]})
     if type(max_bytes) is not int or max_bytes <= 0 or reserve < RESERVE or timeout <= 0:
         raise InputProblem('invalid_download_budget')
     expected = entry['size']

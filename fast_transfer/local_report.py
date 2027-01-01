@@ -11,7 +11,11 @@ import re
 import stat
 import tempfile
 
-from .local_jobs import InputProblem, acquire, directory, private, require, view
+from .local_jobs import InputProblem, acquire, digest, directory, private, require, view
+
+
+FILE_METADATA = ("run_accession", "study_accession", "sample_accession", "file_type")
+IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,127}")
 
 
 def _stamp(info):
@@ -84,12 +88,44 @@ def _check_all(root, entries, previous):
     return checks
 
 
-def source_version(entry):
+def source_metadata(entry):
+    """Project a small allowlist shared by local reports and catalog previews."""
     # Version is free text. Keep URLs and absolute paths out of the public columns.
     value = entry["source"]["version"]
     if re.search(r"://|www\.|^\s*(?:[/\\]|[a-z]:[/\\])", value, re.IGNORECASE):
-        return "[redacted]"
-    return value
+        value = "[redacted]"
+    metadata = dict(
+        source_version=value,
+        source_checksums={k: entry[k].lower() for k in ("md5", "sha256") if k in entry},
+    )
+    origin = entry["source"].get("checksum_origin", "reviewed_manifest")
+    if origin in ("reviewed_manifest", "provided", "ena_file_report"):
+        metadata["checksum_origin"] = origin
+    for key in FILE_METADATA:
+        label = entry["source"].get(key)
+        if isinstance(label, str) and IDENTIFIER.fullmatch(label):
+            metadata[key] = label
+    return metadata
+
+
+def _provenance(spec):
+    origin = spec.get("provenance") or {}
+    kind = origin.get("kind")
+    if kind not in ("catalog", "ena", "https", "manifest"):
+        return {}
+    public = {"kind": kind}
+    accession = origin.get("accession")
+    if isinstance(accession, str):
+        if kind == "catalog" and re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}@[A-Za-z0-9][A-Za-z0-9._+-]{0,63}", accession
+        ):
+            public["accession"] = accession
+        if kind == "ena" and IDENTIFIER.fullmatch(accession):
+            public["accession"] = accession
+    timestamp = origin.get("retrieved_at")
+    if isinstance(timestamp, str) and re.fullmatch(r"[0-9T:.+-]{19,40}Z?", timestamp):
+        public["retrieved_at"] = timestamp
+    return public
 
 
 def _result(job, snapshot, checks=None):
@@ -101,10 +137,9 @@ def _result(job, snapshot, checks=None):
             name=entry["name"],
             path=entry["name"],
             size=entry["size"],
-            source_version=source_version(entry),
-            source_checksums={k: entry[k].lower() for k in ("md5", "sha256") if k in entry},
             recorded_phase=saved["phase"],
             phase=result["phase"],
+            **source_metadata(entry),
         )
         if "reason" in saved:
             row["recorded_reason"] = saved["reason"]
@@ -121,6 +156,8 @@ def _result(job, snapshot, checks=None):
         mode="verify" if checks is not None else "report",
         generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         job_id=job.id,
+        manifest_sha256=digest(job.spec["manifest"]),
+        provenance=_provenance(job.spec),
         recorded_state=snapshot["state"],
         state=state,
         total=len(rows),
@@ -173,16 +210,21 @@ def _cell(value):
 def _tsv(data):
     stream = io.StringIO()
     writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
-    summary = ("schema_version", "job_id", "mode", "generated_at", "recorded_state", "state")
+    summary = ("schema_version", "job_id", "mode", "generated_at", "recorded_state", "state",
+               "manifest_sha256")
+    origin = ("kind", "accession", "retrieved_at")
     columns = (
-        "index", "name", "path", "size", "source_version", "source_md5", "source_sha256",
+        "index", "name", "path", "size", "source_version", "checksum_origin",
+        "source_md5", "source_sha256",
+        *FILE_METADATA,
         "recorded_phase", "recorded_reason", "phase", "reason", "mismatch", "md5", "sha256",
     )
-    writer.writerow(summary + columns)
+    writer.writerow(summary + origin + columns)
+    header = [data[k] for k in summary] + [_cell(data["provenance"].get(k, "")) for k in origin]
     for row in data["files"]:
         values = dict(row, mismatch=",".join(row.get("mismatch", [])))
         values.update({"source_" + k: v for k, v in row["source_checksums"].items()})
-        writer.writerow([data[k] for k in summary] + [_cell(values.get(k, "")) for k in columns])
+        writer.writerow(header + [_cell(values.get(k, "")) for k in columns])
     return stream.getvalue()
 
 

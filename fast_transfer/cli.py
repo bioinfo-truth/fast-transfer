@@ -15,8 +15,21 @@ from .download import download_batch
 from .intake import InputProblem, assess, load_manifest
 from .space import BackendNeeds, DiskProbe, preflight_workspace
 
-VERSION = '0.4.0-dev'
+VERSION = '0.5.0-dev'
 HINTS = {
+    'plan_requires_review': 'Inspect plan INPUT --json and resolve the missing items first.',
+    'download_confirmation_required': 'Review total bytes and free space. Use --yes to confirm.',
+    'invalid_transfer_policy': 'Check the JSON keys and integer values in --config.',
+    'output_directory_required': 'Choose a new directory with -o DIR.',
+    'catalog_version_required': 'Use catalog show NAME, then select NAME@VERSION.',
+    'catalog_version_exists': 'Use catalog show NAME@VERSION to review the existing entry.',
+    'catalog_not_found': 'Try catalog list, or catalog add NAME@VERSION MANIFEST.',
+    'catalog_version_conflict': 'Existing version differs. Use a new version.',
+    'invalid_accession': 'Check the public run or project ID.',
+    'ena_timeout': 'Retry metadata lookup later. File availability is unknown.',
+    'ena_access_denied': 'Only public ENA records are supported.',
+    'ena_unavailable': 'Try later, or use --ena-report FILE with a saved ENA file report.',
+    'invalid_source_options': 'Use plan --help or get --help to check source-specific options.',
     'invalid_arguments': 'Check COMMAND --help for required arguments and options.',
     'invalid_watch_interval': 'Set --interval to 1..86400 seconds.',
     'unknown_job_id': 'Check local list or use the original job directory.',
@@ -50,6 +63,7 @@ HINTS = {
     'output_exists': 'Choose a new output directory.',
     'file_budget_exceeded': 'Review file sizes and --max-file-bytes.',
     'disk_budget_exceeded': 'Check free space for the whole batch and reserve.',
+    'space_path_unavailable': 'Choose an existing, accessible parent directory and a new child directory.',
     'space_workspace_reserve': 'Check free space on the destination and system volumes.',
     'source_checksum_mismatch': 'Check the source version and manifest digest.',
     'empty_ca_store': 'Check the system CA bundle before using HTTPS.',
@@ -172,6 +186,10 @@ class Display:
         if 'total_bytes' in data:
             count = len(data['files'])
             print(f"   {count} file{'s' if count != 1 else ''}  /  {size(data['total_bytes'])}")
+        if data.get('choices'):
+            print('   Available  ' + ', '.join(data['choices'][:20]))
+        for issue in data.get('issues', [])[:10]:
+            print('   ! ' + (issue.get('run_accession') or '') + '  ' + issue['reason'])
         for reason in data.get('reasons', []):
             print('   ' + reason)
         for row in data.get('files', []):
@@ -231,6 +249,9 @@ def parser():
                                 epilog='Start offline with %(prog)s doctor. Try %(prog)s local --help.')
     p.add_argument('--version', action='store_true', help='show the client version and exit')
     sub = p.add_subparsers(dest='command')
+    from . import local_catalog, sources
+    sources.add_parser(sub, common)
+    local_catalog.add_parser(sub, common)
     local_control.add_parser(sub, common)
     from . import local_mcp
     local_mcp.add_parser(sub, common)
@@ -267,6 +288,12 @@ def parser():
 
 
 def run(args, display):
+    if args.command in ('get', 'plan'):
+        from . import sources
+        return sources.command(args, display, size)
+    if args.command == 'catalog':
+        from . import local_catalog
+        return local_catalog.command(args, display, size)
     if args.command == 'mcp':
         from . import local_mcp
         return local_mcp.command(args, display, size)
@@ -355,7 +382,10 @@ def main(argv=None):
             return 0
         print(display.title(VERSION))
         print('    Public data transfers\n')
-        for name, label in [('tui', 'Monitor orders  /  try tui --demo'),
+        for name, label in [('plan', 'Preview an ID, public URL, catalog or manifest'),
+                            ('get', 'Fetch verified files or export metadata'),
+                            ('catalog', 'Pin local database versions'),
+                            ('tui', 'Monitor orders  /  try tui --demo'),
                             ('demo', 'Preview transfer stages offline'), ('doctor', 'Test local setup'),
                             ('local', 'Manage local jobs  /  try local tui --once'),
                             ('mcp', 'Serve local task tools over stdio'),
