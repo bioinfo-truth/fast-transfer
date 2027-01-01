@@ -547,3 +547,7 @@ SHA256
 ```
 
 此记录用于部署前核对候选版本。归档匹配无法证明当前服务已加载该版本。仍须按[切换和回滚说明](https://github.com/bioinfo-truth/fast-transfer/blob/461e09555bd0a9c2310fad01faa6045d05013a78/docs/relay-operations.md#切换和回滚)逐端核实私有适配器、环境、锁和在途状态。本次没有部署，也没有验证云端自然到期。
+
+### 三天自然过期移至部署后观察
+
+R2 专用前缀的三天自然过期与未完成上传终止由[部署后观察 #23](https://github.com/bioinfo-truth/fast-transfer/issues/23)跟踪，尚未实测。M1 验收和 [#10](https://github.com/bioinfo-truth/fast-transfer/issues/10) 关闭均无需等待三天。分段清理、下游失败回收、活跃任务和断点保护、清理后核对及预算释放仍须验收。云端规则和默认 24 小时暂停保留策略不变。此次调整没有创建探针。

@@ -10,14 +10,21 @@
 python3 -ISB scripts/build-client.py --output ./dist/fast-transfer-m2
 ./dist/fast-transfer-m2 local submit examples/ncbi-ecoli-protein/manifest.json -o ./batch
 ./dist/fast-transfer-m2 local status ./batch --json
+./dist/fast-transfer-m2 local list
 ```
 
 - 确认允许本机访问清单中的公开 HTTPS 来源后，运行 `./dist/fast-transfer-m2 local run ./batch`。顶层 `submit` 和 `status` 仍用于私有订单。既有中转订单不会自动回退到本机直连。
 - 在另一终端用 `local pause ./batch` 或 `local cancel ./batch` 请求停止。等待检查点确认。取消后保留已核验文件，任务不能重启。
 - 用 `local resume ./batch` 恢复暂停或进程中断的任务。用 `local retry ./batch` 补齐缺项。按文件复核，未完成文件从头下载，同名内容冲突时保留原文件并报告失败。
-- 脚本可按需调用 `local status ./batch --json`。只读一次本地记录。退出码 0 表示查询成功，只有 `state=complete` 才表示本地核验已完成。详见[命令、状态和测试](https://github.com/bioinfo-truth/fast-transfer/blob/6719a4072b748918ed2a5f9ba47eaa11fcb95032/docs/local-jobs.md)。
+- 脚本可按需调用 `local status ./batch --json`。只读一次本地记录。退出码 0 表示查询成功，只有 `state=complete` 才表示本地核验已完成。详见[命令、状态和测试](https://github.com/bioinfo-truth/fast-transfer/blob/79e4b0ada76967ea91b4bd4e6442b4f6a0448e00/docs/local-jobs.md)。
 
-开发服务器上 86 项客户端、任务、下载与空间专项测试通过，覆盖进程在发布前后退出和失败补传。测试使用合成来源。未实测公网下载、发布或部署。
+### 多任务和后台执行
+
+- `local list` 显示当前用户登记的任务。提交成功后可用目录或 `@ID`，例如 `local status @1234abcd`。ID 支持至少 8 位的唯一前缀。旧任务或已移动的任务可用 `local register DIR` 重新登记。目录被其他任务复用时，旧 ID 无法控制新任务。
+- `local run ./batch --background` 在后台启动。resume 和 retry 同样支持 `-b`。返回 `started` 表示子进程已取得执行锁并写入运行状态。执行是否完成请看 status。后台执行不提供开机自启。
+- `local list --watch --json` 跟踪全部已登记的活跃任务，`local status ./batch --watch --json` 跟踪单个任务。默认每 2 秒本地轮询一次，`--interval` 可调整秒数。首次输出后只在状态变化时输出，范围内没有活跃任务时退出。Ctrl+C 结束观察，后台任务继续。
+
+开发服务器通过 93 项专项测试，含后台启动命令退出后暂停和恢复、目录复用保护、发布前后进程退出与失败补传。使用合成来源，未实测公网下载或生产部署。
 
 ## 离线试用与部署
 

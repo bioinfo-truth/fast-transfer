@@ -45,16 +45,20 @@ M1–M3 验收后开展小范围科研试用。各阶段沿用现有 Issues，�
 - [ ] **切换前**核对[三个候选包的 SHA-256](https://github.com/bioinfo-truth/fast-transfer/wiki/R2-Multi-Order#m1-候选包-461e095-的独立核验)、现有入口、私有适配器和三端实际加载版本。确认交付卷、硬链接、磁盘余量和唯一清理定时器。保存旧代码、配置与只读状态快照。
 - [ ] **批准部署窗口后**暂停新派发，等待在途任务结束并核查锁。发现未决写入或版本不兼容时停止切换。使用隔离目录验证后再切换控制器与配套工作端，核实实际进程和定时器。
 - [ ] **中转与校验**先核实账户账期、其他服务预留和清单授权。用两份获准清单验证 A 断流时 B 可继续、A 恢复不重传已确认分片、交付端不直连。核对实际存储与操作用量、文件长度、摘要和适用的 gzip 完整性，检查空间底线与进程恢复。
-- [ ] **失败回收**在隔离环境注入下游预创建失败，核对完整对象、未完成上传、预算释放和断点保护，确保未误报交付。仅在核实剩余额度充足且不产生额外费用后，允许为[自然到期核查](https://github.com/bioinfo-truth/fast-transfer/blob/461e09555bd0a9c2310fad01faa6045d05013a78/docs/relay-operations.md#自然到期的两轮只读核查)新建专用探针。至少三天后核实两类资源均已消失、范围外对照仍在，排除其他清理动作。
-- [ ] **回滚与签收**遇到错误交付、重复上传、账本不符或越权清理立即停止派发。空闲后切回兼容版本和配套定时器，保留最新账本、订单与断点，核对恢复结果。按 Issue 分别签收，未取得自然到期证据时保持 #10 开放。
+- [ ] **失败回收**在隔离环境注入下游预创建失败，核对完整对象、未完成上传、预算释放和断点保护，确保未误报交付。
+- [ ] **回滚与签收**遇到错误交付、重复上传、账本不符或越权清理立即停止派发。空闲后切回兼容版本和配套定时器，保留最新账本、订单与断点，核对恢复结果。按 Issue 分别签收。
+
+#### 部署后观察
+
+R2 三天自然过期移至[部署后观察 #23](https://github.com/bioinfo-truth/fast-transfer/issues/23)，独立于 M1 签收。仅在核实剩余额度充足且不产生额外费用后，允许为[自然到期核查](https://github.com/bioinfo-truth/fast-transfer/blob/461e09555bd0a9c2310fad01faa6045d05013a78/docs/relay-operations.md#自然到期的两轮只读核查)新建专用探针。至少三天后核实两类资源均已消失、范围外对照仍在，排除其他清理动作。
 
 ### M2 开发启动
 
-从 [#21 本地清单任务](https://github.com/bioinfo-truth/fast-transfer/issues/21) 开始。首批工作复用 v0.2 客户端，使用本地目录管理任务，提供离线提交、前台执行、查询、暂停、恢复、取消、失败补传和 JSON 输出。详见[客户端用法](https://github.com/bioinfo-truth/fast-transfer/wiki/Command-Line-Client#m2-本地清单任务)。本地文件恢复与远端切片续传分开验收。
+从 [#21 本地清单任务](https://github.com/bioinfo-truth/fast-transfer/issues/21) 开始。首批工作复用 v0.2 客户端，使用本地目录管理任务，提供离线提交、前台执行、查询、暂停、恢复、取消、失败补传和 JSON 输出。现已增加多任务列表、短 ID 操作、后台执行与本地轮询。详见[客户端用法](https://github.com/bioinfo-truth/fast-transfer/wiki/Command-Line-Client#m2-本地清单任务)。本地文件恢复与远端切片续传分开验收。
 
 ### M1 验收顺序
 
-1. 先处理 [#10 中转清理](https://github.com/bioinfo-truth/fast-transfer/issues/10)。验证下游失败、中断和删除回执丢失后，能核对归属并回收完整对象与未完成上传。保护活跃任务和暂停期内的断点，暂停默认保留 24 小时，可配置。清理成功不能记为交付成功。云端自然过期需另行实测。
+1. 先处理 [#10 中转清理](https://github.com/bioinfo-truth/fast-transfer/issues/10)。验证下游失败、中断和删除回执丢失后，能核对归属并回收完整对象与未完成上传。保护活跃任务和暂停期内的断点，暂停默认保留 24 小时，可配置。清理成功不能记为交付成功。云端三天自然过期另行观察。
 2. 验证 [#12 断流续传与队列隔离](https://github.com/bioinfo-truth/fast-transfer/issues/12) 和 [#11 共享预算与准入](https://github.com/bioinfo-truth/fast-transfer/issues/11)。复用已确认分片，保留窗口计入额度，单个源站故障不阻塞其他可执行任务。
 3. 结合 [#4 磁盘预算与逐文件恢复](https://github.com/bioinfo-truth/fast-transfer/issues/4)、[#5 分片限制与完整性](https://github.com/bioinfo-truth/fast-transfer/issues/5) 和 [#13 可复现发布与回滚](https://github.com/bioinfo-truth/fast-transfer/issues/13) 做集成验收。分别记录离线测试、实际部署和端到端结果。
 
