@@ -211,6 +211,7 @@ def show_list(result, display, size):
             lines.append(text.rstrip())
     if not rows:
         lines.append("   No registered jobs. Try local submit MANIFEST -o DIR")
+        lines.append(f"   Practice offline  {display.program} demo --local -o practice")
     display.frame(lines)
 
 

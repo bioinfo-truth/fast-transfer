@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import sys
 from pathlib import Path
 import tempfile
 
@@ -85,7 +86,8 @@ def command(args, display, size):
             print(f"   {display.program} demo --local -o practice")
         elif result["registered"]:
             print(f"   {display.program} verify @{result['job_id'][:12]}")
-            print(f"   {display.program} board --once   or   {display.program} web")
+            link = "web" if sys.stdout.isatty() else "web --session-file NEW_FILE"
+            print(f"   {display.program} board --once   or   {display.program} {link}")
         else:
             print("   Index unavailable. Use local register DIR with your output directory.")
     return 0 if ok else 2

@@ -59,7 +59,7 @@ def main():
     elif args.command in ("plan", "get"):
         # Resolving an accession can contact ENA even when no data files are requested.
         live_lookup = not args.ena_report and ena.ACCESSION.fullmatch(args.input.upper())
-        network = live_lookup or (
+        network = args.probe or live_lookup or (
             args.command == "get" and not args.submit_only and not args.metadata_only
         )
     elif args.command not in (None, "check", "doctor", "demo", "mcp", "catalog"):

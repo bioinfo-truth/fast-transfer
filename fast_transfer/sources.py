@@ -50,7 +50,12 @@ def _https(args):
     details = {
         k: getattr(args, k) for k in ("md5", "sha256", "size") if getattr(args, k) is not None
     }
-    version = args.source_version or args.sha256 or args.md5 or "unspecified"
+    checksum_origin = "provided"
+    if args.probe:
+        from .source_probe import complete
+
+        checksum_origin = complete(url, details)
+    version = args.source_version or details.get("sha256") or args.md5 or "unspecified"
     entry = dict(
         name=name,
         url=url,
@@ -60,13 +65,13 @@ def _https(args):
             access="public",
             record_url=url,
             version=version,
-            checksum_origin="provided",
+            checksum_origin=checksum_origin,
         ),
     )
     return dict(
         kind="https",
         retrieved_at=ena.now(),
-        origin="provided",
+        origin="head" if args.probe else "provided",
         records=[],
         issues=[],
         manifest=dict(schema_version=2, scope="local", files=[entry]),
@@ -103,7 +108,7 @@ def _raw(args):
         if args.ena_report or args.metadata_only:
             raise InputProblem("invalid_source_options")
         return _https(args)
-    if any(
+    if args.probe or any(
         getattr(args, key) is not None
         for key in ("name", "size", "md5", "sha256", "source_version")
     ):
@@ -272,6 +277,8 @@ def _review(plan, args, display, size):
             print(f"   Next  {display.program} get {ref} -o DIR")
         elif plan["kind"] == "https" and plan["issues"]:
             print("   Provide --size BYTES and --sha256 HASH or --md5 HASH from a trusted source.")
+            if not args.probe:
+                print("   Or use --probe for a public, credential-free HTTPS HEAD request.")
     return 2 if plan["issues"] else 0
 
 
@@ -337,6 +344,11 @@ def add_parser(sub, common):
         )
         cmd.add_argument(
             "--size", type=int, metavar="BYTES", help="known length of a public HTTPS object"
+        )
+        cmd.add_argument(
+            "--probe",
+            action="store_true",
+            help="ask a public HTTPS link for size and full SHA-256 with HEAD",
         )
         cmd.add_argument("--md5", help="expected source MD5 for a public link")
         cmd.add_argument("--sha256", help="expected source SHA-256 for a public link")

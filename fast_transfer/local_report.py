@@ -99,7 +99,7 @@ def source_metadata(entry):
         source_checksums={k: entry[k].lower() for k in ("md5", "sha256") if k in entry},
     )
     origin = entry["source"].get("checksum_origin", "reviewed_manifest")
-    if origin in ("reviewed_manifest", "provided", "ena_file_report"):
+    if origin in ("reviewed_manifest", "provided", "ena_file_report", "https_head"):
         metadata["checksum_origin"] = origin
     for key in FILE_METADATA:
         label = entry["source"].get(key)

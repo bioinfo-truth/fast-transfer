@@ -26,6 +26,19 @@
 
 [本地版本目录](local-catalog.md)接收符合原有审核规则的 v1 清单。唯一可用版本可按名称选择，多版本时要求指定。不会安装、解压或建立数据库索引。直链须为无凭据和查询参数的公开 HTTPS 文件。文件名默认取路径末段，也可用 `--name` 指定。预期字节数和可信 MD5 或 SHA-256 缺失时，只返回待补全信息。直链与 ENA 计划采用 `schema_version=2`、`scope=local`。该清单不具备私有订单或云端转发授权。
 
+### 自动补充直链信息
+
+```sh
+./ft plan "$PUBLIC_HTTPS_URL" --probe -o link.json
+./ft get "$PUBLIC_HTTPS_URL" --probe --sha256 "$SHA256" -o batch
+```
+
+只有显式选择 `--probe` 才向直链发送 HTTPS HEAD 请求，不读取响应正文。每次重定向重新检查目的地，最多跟随三次。源站拒绝 HEAD 时请改用手工提供的可信长度和摘要。使用 `get --submit-only --probe` 时同样会发出请求。在 Compose 里须选用显式联网配置。
+
+源站提供可用的 `Content-Length` 时可自动补全长度。补充 SHA-256 时仅接受 [RFC 9530 的 Repr-Digest](https://www.rfc-editor.org/rfc/rfc9530.html#appendix-B.2) 或明确标记 `FULL_OBJECT` 的 [S3 响应摘要](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html)。不把 ETag、HEAD 空正文的摘要或组合分片摘要当成整文件校验值。若请求里已指定长度、SHA-256 且与探测结果冲突，停止并提示核对版本。提供的 MD5 保留供下载后核对。
+
+探测取得的摘要在输出中标记为 `https_head`。同一站点的长度和摘要便于校验传输过程。对来源真实性有额外要求时，仍应另行核对可信发布记录。请求未补全必要信息时计划保持 `review`。保存为可执行 JSON 后可以离线重放，无需再次探测。
+
 ## 执行和复验
 
 ```sh

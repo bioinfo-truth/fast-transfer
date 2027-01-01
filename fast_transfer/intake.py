@@ -86,7 +86,9 @@ def _local_source(source, entry, add):
             except InputProblem:
                 add('invalid_ena_file_url')
     elif kind == 'https':
-        if source.get('checksum_origin') != 'provided' or source.get('record_url') != entry.get('url'):
+        origin = source.get('checksum_origin')
+        if (origin not in ('provided', 'https_head') or source.get('record_url') != entry.get('url')
+                or (origin == 'https_head' and not entry.get('sha256'))):
             add('invalid_link_provenance')
     else:
         add('invalid_source_kind')

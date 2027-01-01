@@ -10,6 +10,7 @@ Landlock constrains TCP ports, not IP addresses or the filesystem. A process
 audit hook and the fixture route additionally restrict sockets to loopback.
 """
 
+import base64
 import ctypes
 import hashlib
 import io
@@ -182,6 +183,19 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data[: len(data) // 2] if cut else data)
             self.wfile.flush()
 
+    def do_HEAD(self):
+        case = self.server.cases[self.path]
+        if (self.headers.get("Host") != HOST or self.headers.get("Accept-Encoding") != "identity"
+                or self.headers.get("Want-Repr-Digest") != "sha-256=10"
+                or self.headers.get("Range") or self.headers.get("Authorization")):
+            raise AssertionError("unexpected HEAD request")
+        case.head_requests = getattr(case,"head_requests",0)+1
+        self.send_response(200)
+        self.send_header("Content-Length",str(len(DATA)))
+        encoded=base64.b64encode(bytes.fromhex(SHA)).decode()
+        self.send_header("Repr-Digest", f"sha-256=:{encoded}:")
+        self.end_headers()
+
     def do_GET(self):
         case = self.server.cases[self.path]
         if self.headers.get("Host") != HOST or self.headers.get("Accept-Encoding") != "identity":
@@ -315,6 +329,20 @@ class Ranges(unittest.TestCase):
         self.assertEqual(note["offset"], offset)
         self.assertEqual(note["etag"], TAG)
         self.assertEqual(note["sha256"], hashlib.sha256(DATA[:offset]).hexdigest())
+
+    def test_explicit_head_then_get_by_pinned_job(self):
+        case = self.server.cases["/head.txt"] = Case("normal")
+        dest = self.root / "head"
+        job = self.invoke("get", "https://" + HOST + "/head.txt", "--probe", "--submit-only",
+                          "--chunk-bytes", CHUNK, "--connections", 1, "-o", dest)
+        self.assertEqual(job["state"],"ready")
+        self.assertEqual(case.head_requests,1)
+        self.assertEqual(case.starts,[])
+        self.assertEqual(self.invoke("run", "@"+job["job_id"])["state"],"complete")
+        row = self.invoke("verify",dest)["files"][0]
+        self.assertEqual((row["sha256"],row["checksum_origin"]),(SHA,"https_head"))
+        self.assertEqual(case.head_requests,1)
+        self.assertEqual(case.starts,STARTS)
 
     def test_hostname_mismatch_fails_tls_verification(self):
         with self.assertRaises(ssl.SSLCertVerificationError):

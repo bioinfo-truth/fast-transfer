@@ -189,6 +189,8 @@ class Entrypoint(Isolated):
             ("local", "resume", "batch"),
             ("get", "manifest.json", "-o", "batch"),
             ("plan", "SRR000000"),
+            ("plan", "https://example.invalid/test.txt","--probe"),
+            ("get", "https://example.invalid/test.txt","--probe","--submit-only","-o","job"),
             ("get", "SRR000000", "--metadata-only"),
         ):
             self.assertEqual(self.invoke(*args, code=2)["reason"], "container_download_disabled")

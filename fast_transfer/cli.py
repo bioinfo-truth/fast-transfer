@@ -17,6 +17,11 @@ from .space import BackendNeeds, DiskProbe, preflight_workspace
 
 VERSION = '0.5.0-dev'
 HINTS = {
+    'head_not_supported': 'Supply --size and --sha256 from a trusted record, without --probe.',
+    'head_probe_failed': 'No usable HEAD response. Check connectivity or supply size and checksum offline.',
+    'ambiguous_head_metadata': 'Inspect the source headers before using a public link.',
+    'head_metadata_conflict': 'Size or digest differs. Check the exact source version before retrying.',
+    'invalid_head_checksum': 'No reliable SHA-256 header. Provide verified metadata without --probe.',
     'sra_foreground_required': 'For archive-only fallback, use foreground get without -b or --submit-only.',
     'invalid_sra_candidate': 'Review the archive record, public status, expected length and checksums.',
     'library_layout_unknown': 'Review the library layout in the source metadata.',
@@ -328,7 +333,7 @@ def parser():
                         help='existing parent of a future download directory')
     for name, message in [('tui', 'fullscreen order dashboard (try --demo)'),
                           ('check', 'review a manifest offline'), ('download', 'download and verify locally'),
-                          ('submit', 'submit an order to the private API'), ('status', 'inspect or watch an order')]:
+                          ('submit', 'submit an order to the private API'), ('status', 'watch a local @ID or private ORDER_ID')]:
         cmd = sub.add_parser(name, parents=[common], help=message, allow_abbrev=False)
         if name in ('submit', 'status', 'tui'):
             if name == 'tui':
@@ -346,6 +351,8 @@ def parser():
         if name not in ('status', 'tui'):
             cmd.add_argument('manifest', type=Path, metavar='MANIFEST')
         if name == 'status':
+            cmd.description = 'Use status @ID [--watch] for local jobs or status ORDER_ID for the private service.'
+            cmd.epilog = 'Local directories and polling options: local status --help'
             cmd.add_argument('--watch', action='store_true', help='refresh every 3s until stopped or complete')
         if name == 'download':
             cmd.add_argument('-o', '--output-dir', type=Path, required=True, help='new directory')

@@ -282,7 +282,8 @@ def layout(board, cols, height, size, unicode=False):
         lines.append(("text", text))
         if not board.busy and not board.notice:
             lines.extend([("dim", "Save a job in a new directory"),
-                          ("title", "local submit MANIFEST -o DIR")])
+                          ("title", "local submit MANIFEST -o DIR"),
+                          ("title", "demo --local -o practice")])
         return lines + [("dim", "g refresh   q quit")]
     row = board.selected
     body, hint = details(row, size, width, unicode, board.error)
@@ -397,6 +398,7 @@ def command(args, display, size):
         lines = [display.title(f"Local jobs  /  {len(rows)}")]
         if not rows:
             lines.append(f"No registered jobs. Try {display.program} local submit MANIFEST -o DIR")
+            lines.append(f"Practice offline  {display.program} demo --local -o practice")
         for i, row in enumerate(rows):
             files = f"   {row['completed']}/{row['total']} files" if "total" in row else ""
             lines.extend(["", f"{handle(rows, i)}  {row['state'].upper()}{files}"])
