@@ -76,7 +76,7 @@ env -i PATH=/usr/bin:/bin /usr/bin/python3 -ISB tests/support/run_workflow_isola
 
 ### 可选的官方 TypeScript SDK 交互检查
 
-如果本机已有可信的 Node.js 和 `@modelcontextprotocol/sdk` v1，可将示例路径替换为实际安装位置。`--sdk` 指向包含 `package.json` 和 `dist/esm/client` 的包目录。脚本在临时目录中构建客户端，使用合成数据和独立索引。它不安装软件，使用 libseccomp 禁止网络访问，保留 Node.js 启动子进程所需的本地通信。
+如果本机已有可信的 Node.js 和 `@modelcontextprotocol/sdk` v1，可将示例路径替换为实际安装位置。`--sdk` 指向包含 `package.json` 和 `dist/esm/client` 的包目录。脚本默认在临时目录中构建客户端。也可追加 `--client /absolute/path/to/ft`，直接验收已核对来源和摘要的可执行文件。两种方式都使用合成数据和独立索引。它不安装软件，使用 libseccomp 禁止网络访问，保留 Node.js 启动子进程所需的本地通信。
 
 ```sh
 env -i PATH=/usr/bin:/bin /usr/bin/python3 -ISB tests/support/check_client_mcp.py \

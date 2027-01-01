@@ -118,7 +118,7 @@ def disable_network():
             raise
 
 
-def check(root, node, sdk):
+def check(root, node, sdk, tool):
     home = root / "home"
     home.mkdir()
     env = {
@@ -150,8 +150,9 @@ def check(root, node, sdk):
             raise SystemExit(f"{step}_failed (exit {result.returncode})")
         return result.stdout
 
-    tool = root / "ft"
-    run(sys.executable, "-ISB", ROOT / "scripts/build-client.py", "--output", tool)
+    if tool is None:
+        tool = root / "ft"
+        run(sys.executable, "-ISB", ROOT / "scripts/build-client.py", "--output", tool)
 
     def job(*args):
         return json.loads(run(tool, *args, "--json"))["job_id"]
@@ -186,6 +187,7 @@ def main():
         "--sdk", required=True, type=Path, help="local @modelcontextprotocol/sdk root"
     )
     parser.add_argument("--node", type=Path, default=shutil.which("node"), help="Node executable")
+    parser.add_argument("--client", type=Path, help="trusted executable to test instead of building a zipapp")
     args = parser.parse_args()
     if not sys.flags.isolated or not sys.flags.no_site:
         parser.error("use python3 -ISB")
@@ -194,9 +196,10 @@ def main():
     try:
         sdk = args.sdk.resolve(strict=True)
         node = args.node.resolve(strict=True)
+        tool = args.client.resolve(strict=True) if args.client else None
         package = json.loads((sdk / "package.json").read_bytes())
     except (ValueError, OSError):
-        parser.error("check the local Node executable and SDK package directory")
+        parser.error("check the local Node executable, SDK directory and optional client")
     if (
         not isinstance(package, dict)
         or package.get("name") != "@modelcontextprotocol/sdk"
@@ -209,7 +212,7 @@ def main():
     os.umask(0o077)
     disable_network()
     with tempfile.TemporaryDirectory(prefix="ft-mcp-check-", dir="/tmp") as tmp:
-        result = check(Path(tmp), node, sdk)
+        result = check(Path(tmp), node, sdk, tool)
     print(json.dumps({**result, "sdk_version": package["version"]}))
 
 
