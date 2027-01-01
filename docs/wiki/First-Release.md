@@ -212,7 +212,8 @@ ft retry <任务ID>
 
 ## 已有基础与差距
 
-- [单文件客户端](https://github.com/bioinfo-truth/fast-transfer/wiki/Command-Line-Client)已有 Linux 开发候选，能处理清单、下载到本机、展示全屏面板并对接已配置的订单服务。仍依赖 Python 3.10 以上版本（含 3.10）。本地下载可保留已完成文件，尚缺单文件字节级续传。
+- [单文件客户端](https://github.com/bioinfo-truth/fast-transfer/wiki/Command-Line-Client)提供 Linux Python 3.10+ 版本，以及无需预装 Python 的 x86_64 和 ARM64 开发构建。两种架构均完成离线安装和回滚。ARM64 使用虚拟机。Windows、Apple Silicon 和 ARM64 实机仍待验证。
+- [候选分支 #24](https://github.com/bioinfo-truth/fast-transfer/pull/24)已覆盖三类输入的计划与校验、具备条件时的字节级续传、本地任务恢复、终端看板、Web 和 MCP。网络故障与多种交付方式主要使用回环或合成数据验证。公开源的真实表现和各交付目的地需分别验收。
 - [R2 多文件与多订单](https://github.com/bioinfo-truth/fast-transfer/wiki/R2-Multi-Order)记录了分片恢复及特定批次的 NAS 交付、校验和清理结果。其他数据库的文件下载和各类异常下的自动清理仍需分别验收。
 - [产品与架构](https://github.com/bioinfo-truth/fast-transfer/wiki/Product-and-Architecture)记录了百度预创建报错和重启恢复的本地验证边界。该修复仍需生产验证。首版三类输入、跨平台安装、AI 接口及各交付组合按实际验收更新状态。
-- 具体可执行工作沿用 [Issue #4](https://github.com/bioinfo-truth/fast-transfer/issues/4) 和 [Issue #7](https://github.com/bioinfo-truth/fast-transfer/issues/7) 跟踪。
+- 按[路线图](https://github.com/bioinfo-truth/fast-transfer/wiki/Roadmap)跟踪 [#4](https://github.com/bioinfo-truth/fast-transfer/issues/4)、[#7](https://github.com/bioinfo-truth/fast-transfer/issues/7) 和各里程碑工单。部署、界面和发布前验收分别见 [#25](https://github.com/bioinfo-truth/fast-transfer/issues/25)、[#26](https://github.com/bioinfo-truth/fast-transfer/issues/26) 和 [#27](https://github.com/bioinfo-truth/fast-transfer/issues/27)。

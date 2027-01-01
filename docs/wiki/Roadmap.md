@@ -24,12 +24,12 @@
 | --- | --- | --- |
 | [M0 人工订单与数据交付 MVP](https://github.com/bioinfo-truth/fast-transfer/milestone/1) | 历史基线 | 人工录单、核验、分享和领取已完成验收。早期环境和工具的未结验证项保留原状态。 |
 | **[M1 可靠的切片传输引擎](https://github.com/bioinfo-truth/fast-transfer/milestone/2)** | **v0.3 · 功能冻结，待部署验收** | 验证中转清理、断流恢复、共享预算、队列隔离、文件完整性和发布回滚。 |
-| [M2 极简 CLI 与本地任务管理](https://github.com/bioinfo-truth/fast-transfer/milestone/3) | **v0.4 · 开发中** | 从 v0.2 本地原型出发，统一提交、进度、暂停、恢复、取消、重试和结构化状态。 |
-| [M3 科研数据源接入](https://github.com/bioinfo-truth/fast-transfer/milestone/4) | v0.5 | 支持测序数据、数据库文件和公开 URL。优先通过 ENA 获取 FASTQ 和元数据，保留 SRA 回退。 |
-| [M4 智能加速与多目的地交付](https://github.com/bioinfo-truth/fast-transfer/milestone/5) | v0.6 | 按端到端表现自动选路，支持手动指定、故障切换和六种交付方式。 |
-| [M5 跨平台与极简部署](https://github.com/bioinfo-truth/fast-transfer/milestone/6) | v0.7 | 验证各平台和设备角色，提供单文件、SSH 自动部署和 Docker Compose。 |
-| [M6 TUI、Web 与 AI 原生接口](https://github.com/bioinfo-truth/fast-transfer/milestone/7) | v0.8 | 全屏 TUI、Web、JSON 和 MCP 共用任务状态、错误和确认规则。 |
-| [M7 首版正式发布](https://github.com/bioinfo-truth/fast-transfer/milestone/8) | v0.9 → v1.0 | v0.9 开展大规模真实任务、故障恢复和稳定性验证，v1.0 按首发范围验收并发布。 |
+| [M2 极简 CLI 与本地任务管理](https://github.com/bioinfo-truth/fast-transfer/milestone/3) | **v0.4 · 本地预验收** | 从 v0.2 本地原型出发，统一提交、进度、暂停、恢复、取消、重试和结构化状态。 |
+| [M3 科研数据源接入](https://github.com/bioinfo-truth/fast-transfer/milestone/4) | v0.5 · 开发候选 | 支持测序数据、数据库文件和公开 URL。优先通过 ENA 获取 FASTQ 和元数据，保留 SRA 回退。 |
+| [M4 智能加速与多目的地交付](https://github.com/bioinfo-truth/fast-transfer/milestone/5) | v0.6 · 分项验证 | 按端到端表现自动选路，支持手动指定、故障切换和六种交付方式。 |
+| [M5 跨平台与极简部署](https://github.com/bioinfo-truth/fast-transfer/milestone/6) | v0.7 · 分项验证 | 验证各平台和设备角色，提供单文件、SSH 自动部署和 Docker Compose。 |
+| [M6 TUI、Web 与 AI 原生接口](https://github.com/bioinfo-truth/fast-transfer/milestone/7) | v0.8 · 分项验证 | 全屏 TUI、Web、JSON 和 MCP 共用任务状态、错误和确认规则。 |
+| [M7 首版正式发布](https://github.com/bioinfo-truth/fast-transfer/milestone/8) | v0.9 → v1.0 · 验收准备 | v0.9 开展大规模真实任务、故障恢复和稳定性验证，v1.0 按首发范围验收并发布。 |
 | [M8 团队协作与平台化](https://github.com/bioinfo-truth/fast-transfer/milestone/9) | 远期 | 按需评估多节点、团队权限、托管服务和 Research Radar 联动。商业化保留为候选。 |
 
 M1–M3 验收后开展小范围科研试用。各阶段沿用现有 Issues，里程碑下暂无工单的功能随开发进度拆分。
@@ -52,9 +52,20 @@ M1–M3 验收后开展小范围科研试用。各阶段沿用现有 Issues，�
 
 R2 三天自然过期移至[部署后观察 #23](https://github.com/bioinfo-truth/fast-transfer/issues/23)，独立于 M1 签收。仅在核实剩余额度充足且不产生额外费用后，允许为[自然到期核查](https://github.com/bioinfo-truth/fast-transfer/blob/461e09555bd0a9c2310fad01faa6045d05013a78/docs/relay-operations.md#自然到期的两轮只读核查)新建专用探针。至少三天后核实两类资源均已消失、范围外对照仍在，排除其他清理动作。
 
-### M2 开发启动
+### M2 至 M7 开发与预验收
 
-从 [#21 本地清单任务](https://github.com/bioinfo-truth/fast-transfer/issues/21) 开始。首批工作复用 v0.2 客户端，使用本地目录管理任务，提供离线提交、前台执行、查询、暂停、恢复、取消、失败补传和 JSON 输出。现已增加多任务列表、短 ID 操作、后台执行与本地轮询。详见[客户端用法](https://github.com/bioinfo-truth/fast-transfer/wiki/Command-Line-Client#m2-本地清单任务)。本地文件恢复与远端切片续传分开验收。
+[极简 CLI 候选 #22](https://github.com/bioinfo-truth/fast-transfer/pull/22) 与[后续开发候选 #24](https://github.com/bioinfo-truth/fast-transfer/pull/24) 分开审查。当前客户端标记为 `0.5.0-dev`。下表记录了在一台开发服务器上可复核的进展。上表的版本仍是交付目标，后续功能进入分支不代表里程碑已签收。参见[客户端试用](https://github.com/bioinfo-truth/fast-transfer/wiki/Command-Line-Client)和[验收汇总](https://github.com/bioinfo-truth/fast-transfer/issues/27)。
+
+| 阶段 | 已有证据 | 后续验证 |
+| --- | --- | --- |
+| M2 · [#21](https://github.com/bioinfo-truth/fast-transfer/issues/21) | 本地目录、任务名、短 ID、后台工作进程和脚本轮询。1,000 个合成文件中首轮 5 项失败，修复后只补传 5 项，再次核对没有重复传输。 | 目标环境验证退出、重启和升级后的任务保留。 |
+| M3 · [#6](https://github.com/bioinfo-truth/fast-transfer/issues/6) | 支持编号、版本目录和公开 HTTPS 来源的计划与复核，能从离线报告生成清单。 | 分别核实真实来源的可用性、文件完整性和使用权限。 |
+| M4 · [#2](https://github.com/bioinfo-truth/fast-transfer/issues/2) | HTTPS 回环验证分段续传、版本变化及镜像错误。六类目的地提供计划和显式执行入口。 | 分链路实测源站、目标和云端回读。没有真实结果前不承诺自动选路收益。 |
+| M5 · [#25](https://github.com/bioinfo-truth/fast-transfer/issues/25) | Linux x86_64 和 ARM64 单文件、离线安装、升级回滚、OpenSSH 回环和 Compose 持久化。ARM64 使用全系统虚拟机。 | ARM64 实机、异机部署、NAS、Windows 和 Apple Silicon。 |
+| M6 · [#26](https://github.com/bioinfo-truth/fast-transfer/issues/26) | CLI、TUI、只读优先的 Web 与 MCP 共用任务记录。三种浏览器引擎和实际 SDK 已用合成任务核对。 | 部署后复测多终端操作、断线、授权边界和升级兼容。 |
+| M7 · [#27](https://github.com/bioinfo-truth/fast-transfer/issues/27) | 候选提供分架构离线包、摘要和回滚步骤。 | 大规模真实交付、长时间运行和正式发布评审。 |
+
+M8 仍按实际团队需求评估。Research Radar 联动和商业化未纳入本轮交付。M1 保持功能冻结，R2 三天自然过期沿用部署后观察项 [#23](https://github.com/bioinfo-truth/fast-transfer/issues/23)。
 
 ### M1 验收顺序
 

@@ -1,6 +1,29 @@
 # fast-transfer 单文件客户端
 
-当前为本地开发候选，代码和安装包尚未公开发布。目标是在 Linux 上复制一个文件即可看进度、核对清单或下载公开数据。已有[订单服务](https://github.com/bioinfo-truth/fast-transfer/wiki/R2-Multi-Order)的操作方也可用同一客户端提交和查询订单。客户端包不包含队列服务、云端执行器或凭据。
+[开发候选 #24](https://github.com/bioinfo-truth/fast-transfer/pull/24) 已提供 Linux x86_64 和 ARM64 原生单文件构建，以及 Linux Python 3.10+ 可用的 zipapp。当前为 `0.5.0-dev`，尚未正式发布。客户端不包含订单服务、云端执行器或凭据。已有[订单服务](https://github.com/bioinfo-truth/fast-transfer/wiki/R2-Multi-Order)的操作方仍可提交和查询订单。
+
+## 第一次试用
+
+有受信任的原生文件时可直接从 `./ft demo --local` 开始。用源码构建时，先检出[候选提交 08d4452](https://github.com/bioinfo-truth/fast-transfer/tree/08d44520568fe0f5a1afa2aad15ab68bf89d29af)，在仓库根目录操作。请选择尚不存在的输出名和练习目录。
+
+```sh
+python3 -ISB scripts/build-client.py --output ./ft
+./ft demo --local
+./ft demo --local -o practice
+./ft label practice "练习 01"
+./ft jobs
+./ft board --once
+./ft verify practice --problems-only
+```
+
+第一条练习核验两份合成文本，共 11 字节，结束自动清理。第二条练习会保留任务。从 `jobs` 取带 `@` 的短 ID，用 `./ft status @ID --watch` 持续查看，脚本可读取 `--json`。`report` 查看已有记录，`verify` 重新读取磁盘，两者都可用 `--problems-only` 缩小范围。
+
+- **交互界面**　在终端执行 `./ft board` 或 `./ft web`。浏览器会话默认只读，访问链接仅供本人使用。非交互启动时用 `--session-file` 指向新文件。见[本机 Web 控制台](https://github.com/bioinfo-truth/fast-transfer/blob/08d44520568fe0f5a1afa2aad15ab68bf89d29af/docs/local-web.md)。
+- **下载与交付**　用 `plan` 核对来源，`get` 创建本地任务，`deliver` 先预览目的地。见[来源计划](https://github.com/bioinfo-truth/fast-transfer/blob/08d44520568fe0f5a1afa2aad15ab68bf89d29af/docs/source-plans.md)、[断点与镜像](https://github.com/bioinfo-truth/fast-transfer/blob/08d44520568fe0f5a1afa2aad15ab68bf89d29af/docs/local-ranges.md)和[交付方式](https://github.com/bioinfo-truth/fast-transfer/blob/08d44520568fe0f5a1afa2aad15ab68bf89d29af/docs/local-delivery.md)。
+- **部署**　参见[离线包](https://github.com/bioinfo-truth/fast-transfer/blob/08d44520568fe0f5a1afa2aad15ab68bf89d29af/docs/client-bundle.md)、[单机安装与回滚](https://github.com/bioinfo-truth/fast-transfer/blob/08d44520568fe0f5a1afa2aad15ab68bf89d29af/docs/install-client.md)、[SSH 部署](https://github.com/bioinfo-truth/fast-transfer/blob/08d44520568fe0f5a1afa2aad15ab68bf89d29af/docs/deploy-client.md)和[Compose](https://github.com/bioinfo-truth/fast-transfer/blob/08d44520568fe0f5a1afa2aad15ab68bf89d29af/deploy/client/README.md)。ARM64 目前有虚拟机证据。原生包未内置 boto3，可选的隔离转换需另备 Python 环境与工具。
+- **自动化**　[本地 MCP 服务](https://github.com/bioinfo-truth/fast-transfer/blob/08d44520568fe0f5a1afa2aad15ab68bf89d29af/docs/local-mcp.md)默认只读。需要执行操作时限定任务与能力并逐次确认。标准输出保留给协议响应。
+
+[路线图和验收状态](https://github.com/bioinfo-truth/fast-transfer/wiki/Roadmap)列出已验证组合及缺口。以下段落保留早期分支的用法与当时的验收记录。
 
 ## M2 本地清单任务
 
@@ -26,7 +49,7 @@ python3 -ISB scripts/build-client.py --output ./dist/fast-transfer-m2
 
 开发服务器通过 93 项专项测试，含后台启动命令退出后暂停和恢复、目录复用保护、发布前后进程退出与失败补传。使用合成来源，未实测公网下载或生产部署。
 
-## 离线试用与部署
+## Python 版离线试用与部署
 
 在包含客户端的源码目录执行下列命令。构建脚本只打包明确列出的模块，输出文件的 SHA-256，重复构建会替换同名产物。
 
@@ -82,6 +105,6 @@ python3 -I -B scripts/build-client.py
 - `status` 调用相同路径的 GET。加 `--watch` 后每 3 秒查询一次，仅显示变化。暂停、挂起、传输完成或进入交接时停止刷新。Ctrl+C 只结束观察。文件完成比例按文件数计算，面板另列活跃文件的已确认分片和当前预约容量。传输完成、NAS 核验和收件人确认分开记录。
 - `--json` 每次更新输出一行 JSON。`--no-color`、`NO_COLOR` 或重定向会关闭普通命令的动态渲染。全屏模式下禁用颜色仍可交互。退出码 0 表示命令成功，1 表示拒绝，2 表示需复核、订单挂起或命令参数错误，130 表示用户中断。
 
-## 验证范围
+## 0.2.0 验证范围
 
 0.2.0 在 Linux 的 Python 3.11 至 3.14 均通过 76 项客户端、清单、下载和空间禁网检查。Python 3.14 加入任务和恢复回归后共 249 项通过。测试使用合成下载响应。另在本机回环地址使用临时队列、临时令牌与实际订单 API，验证首次和重复提交、状态查询、同 ID 冲突、订单缺失和认证失败。全屏面板在临时双订单队列中验证了取消确认、暂停、恢复、窗口缩放和退出，另一个订单保持原状态。未启动云端执行器，未验证生产部署、真实公网下载或 TB 级交付。后续验收沿用 [Issue #4](https://github.com/bioinfo-truth/fast-transfer/issues/4) 和 [Issue #7](https://github.com/bioinfo-truth/fast-transfer/issues/7)。
