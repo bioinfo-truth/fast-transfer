@@ -42,6 +42,10 @@ def registered_ids():
 
 
 def indexed(job_id):
+    require(
+        isinstance(job_id, str) and re.fullmatch("[a-f0-9]{64}", job_id),
+        "invalid_job_id",
+    )
     root = index_root()
     with directory(root):
         info = read(root / (job_id + ".json"))
@@ -69,12 +73,16 @@ def resolve(handle):
     return indexed(matches[0])
 
 
-def overview():
+def overview(ids=None):
     rows = []
-    for key in registered_ids():
+    for key in registered_ids() if ids is None else ids:
         try:
             snapshot = indexed(key).control("status")
             files = snapshot.pop("files")
+            i = snapshot["active"]
+            snapshot["active_name"] = files[i]["name"] if i is not None else None
+            snapshot["active_phase"] = files[i]["phase"] if i is not None else None
+            snapshot["active_size"] = files[i]["size"] if i is not None else None
             snapshot["label"] = files[0]["name"]
             rows.append(snapshot)
         except (OSError, ValueError, RecursionError, OverflowError):
@@ -173,11 +181,25 @@ def show_list(result, display, size):
             width += 1
         text = f"   @{key[:width]:<14} {item['state']:<16}"
         if "total" in item:
-            text += f"{item['completed']:>3}/{item['total']:<4}  {size(item['verified_bytes'])} / {size(item['total_bytes'])}"
+            text += f"{item['completed']:>4}/{item['total']:<4}"
+            verified = f"{size(item['verified_bytes'])} / {size(item['total_bytes'])}"
+            if not display.live or len(text) + 2 + len(verified) <= display.width:
+                text += "  " + verified
+                verified = ""
+            lines.append(text.rstrip())
+            if verified:
+                lines.append("      Verified  " + verified)
             if item["active"] is not None:
-                text += f"  #{item['active'] + 1} {size(item['current_bytes'])}"
-            text += "  " + item["label"]
-        lines.append(text[: display.width] if display.live else text)
+                detail = f"      #{item['active'] + 1}  {size(item['current_bytes'])} / {size(item['active_size'])}  {item['active_name']}"
+            else:
+                detail = "      " + item["label"]
+                if item["total"] > 1:
+                    detail += f"  +{item['total'] - 1} files"
+            if display.live and len(detail) > display.width:
+                detail = detail[: display.width - 3] + "..."
+            lines.append(detail)
+        else:
+            lines.append(text.rstrip())
     if not rows:
         lines.append("   No registered jobs. Try local submit MANIFEST -o DIR")
     display.frame(lines)
@@ -200,7 +222,11 @@ def watch_options(parser):
         "--watch", action="store_true", help="show changes until no worker is active"
     )
     parser.add_argument(
-        "--interval", type=int, default=2, metavar="SECONDS", help="poll interval (default 2)"
+        "--interval",
+        type=int,
+        default=2,
+        metavar="SECONDS",
+        help="poll interval (default 2)",
     )
 
 
@@ -228,9 +254,16 @@ def add_parser(sub, common):
         cmd.add_argument("handle", metavar="DIR|@ID")
         if name == "status":
             watch_options(cmd)
+        if name == "cancel":
+            cmd.add_argument(
+                "--yes", "-y", action="store_true", help="skip interactive confirmation"
+            )
         if name in ("run", "resume", "retry"):
             cmd.add_argument(
-                "--background", "-b", action="store_true", help="start a detached local worker"
+                "--background",
+                "-b",
+                action="store_true",
+                help="start a detached local worker",
             )
 
 
@@ -240,7 +273,10 @@ def command(args, display, size):
         require(1 <= args.interval <= 86400, "invalid_watch_interval")
         if action == "list":
             return monitor(
-                overview, lambda result: show_list(result, display, size), args.watch, args.interval
+                overview,
+                lambda result: show_list(result, display, size),
+                args.watch,
+                args.interval,
             )
         job = resolve(args.handle)
         return monitor(
@@ -263,6 +299,14 @@ def command(args, display, size):
     else:
         job = resolve(args.handle)
         if action in ("pause", "cancel"):
+            if action == "cancel" and not args.yes and not display.json and sys.stdin.isatty():
+                try:
+                    answer = input(
+                        f"Cancel @{job.id[:12]} permanently? Verified files stay. [y/N] "
+                    )
+                except EOFError:
+                    answer = ""
+                require(answer.lower() in ("y", "yes"), "confirmation_required")
             row = job.control(action)
         elif args.background:
             result = background(job, action)
@@ -270,6 +314,7 @@ def command(args, display, size):
                 print(json.dumps(result), flush=True)
             else:
                 print(display.title("Background worker started") + "  @" + job.id[:12])
+                print(f"   Watch  {display.program} local status @{job.id[:12]} --watch")
             return 0
         else:
 
@@ -303,10 +348,25 @@ def show_job(row, display, size):
             lines.append(
                 "   Job saved. Index unavailable. Use its directory or local register DIR."
             )
+        handle = "DIR" if row.get("warning") else "@" + row["job_id"][:12]
+        commands = {
+            "ready": ("Saved offline. Download has not started.", f"run {handle} -b"),
+            "running": ("In progress", f"status {handle} --watch"),
+            "paused": ("Paused", f"resume {handle} -b"),
+            "interrupted": ("Worker stopped", f"resume {handle} -b"),
+            "cancel_pending": ("Finish cancellation", f"cancel {handle}"),
+            "partial": ("Recheck and recover missing files", f"retry {handle} -b"),
+            "failed": ("Resolve the errors and retry", f"retry {handle} -b"),
+        }
+        if row["state"] in commands:
+            hint, cmd = commands[row["state"]]
+            lines.extend(["   " + hint, f"   {display.program} local {cmd}"])
+        if row.get("failed"):
+            lines.append(f"   {row['failed']} failed")
         for item in row["files"]:
             if item["index"] == row["active"]:
                 lines.append(
-                    f"   {item['name']}    {size(row['current_bytes'])} / {size(item['size'])}"
+                    f"   {item['phase']}  {item['name']}    {size(row['current_bytes'])} / {size(item['size'])}"
                 )
             if "reason" in item:
                 lines.append(f"   {item['name']}    {item['reason']}")

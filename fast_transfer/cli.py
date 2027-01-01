@@ -4,18 +4,35 @@ import http.client
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import ssl
 import sys
 import time
 
-from . import client, local_control
+from . import client, local_control, local_jobs
 from .download import download_batch
 from .intake import InputProblem, assess, load_manifest
 from .space import BackendNeeds, DiskProbe, preflight_workspace
 
 VERSION = '0.4.0-dev'
 HINTS = {
+    'invalid_arguments': 'Check COMMAND --help for required arguments and options.',
+    'invalid_watch_interval': 'Set --interval to 1..86400 seconds.',
+    'unknown_job_id': 'Check local list or use the original job directory.',
+    'invalid_job_id': 'Use @ followed by at least eight hexadecimal ID characters.',
+    'ambiguous_job_id': 'Use a longer ID from local list --json.',
+    'job_directory_missing': 'Use the job directory containing .ft or @ID from local list.',
+    'unsafe_local_job': 'Use a private, owner-only directory (0700) and regular files (0600).',
+    'invalid_job_transition': 'Check local status first. Use run for ready, resume for paused, retry for failed or partial.',
+    'job_busy': 'A worker is active. Use local status DIR --watch.',
+    'too_many_local_files': 'Split the manifest into batches of at most 5000 files.',
+    'report_output_conflict': 'Choose a new report outside job metadata and data files.',
+    'report_output_exists': 'Choose a new report name.',
+    'report_write_failed': 'Check free space and write access for the report.',
+    'report_format_conflict': 'Use --format tsv -o FILE with --json.',
+    'confirmation_required': 'Read local status first. Use --yes to confirm cancellation.',
+    'invalid_download_budget': 'Set a positive --max-file-bytes and --timeout in seconds.',
     'orders_or_demo_required': 'Try fast-transfer tui --demo or provide order IDs.',
     'service_and_state_required': 'Provide both --service /path/to/xtransfer and --state DIR.',
     'terminal_unavailable': 'Try --once for a snapshot.',
@@ -48,8 +65,16 @@ def size(n):
     return '>= 1 ZiB'
 
 
+def invocation():
+    executable = sys.argv[0]
+    if not executable or not executable.isprintable() or executable.startswith('-'):
+        return 'fast-transfer'
+    return shlex.quote(executable)
+
+
 class Display:
     def __init__(self, args):
+        self.program = invocation()
         self.json = getattr(args, 'json', False)
         columns, rows = shutil.get_terminal_size()
         self.live = (not self.json and sys.stdout.isatty() and columns >= 56 and rows >= 14
@@ -138,12 +163,12 @@ class Display:
             trust = f"{data['ca_count']} loaded CAs" if data['ca_count'] else 'CA directory (lazy loading)'
             print(f"   Python {data['python']}  /  {trust}")
             print(f"   {size(data['free_bytes'])} free  /  workspace reserve OK")
-            print("   Next  fast-transfer check MANIFEST")
+            print(f"   Next  {self.program} check MANIFEST")
         if 'reason' in data:
             reason = data['reason']
             print('   ' + self.paint(reason, '1;31'), HINTS.get(reason, ''))
         if 'request_id' in data:
-            print(f"   fast-transfer status {data['request_id']} --watch")
+            print(f"   {self.program} status {data['request_id']} --watch")
         if 'total_bytes' in data:
             count = len(data['files'])
             print(f"   {count} file{'s' if count != 1 else ''}  /  {size(data['total_bytes'])}")
@@ -183,16 +208,28 @@ def demo(display):
         display.order({**view, 'demo': True}, demo=True)
 
 
+class ClientParser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault('allow_abbrev', False)
+        if sys.version_info >= (3, 14):
+            kwargs.setdefault('color', False)
+        super().__init__(*args, **kwargs)
+
+    def error(self, message):
+        # argparse messages can include raw token files, URLs and user input.
+        raise InputProblem('invalid_arguments')
+
+
 def parser():
-    common = argparse.ArgumentParser(add_help=False)
+    common = ClientParser(add_help=False)
     common.add_argument('--json', action='store_true', default=argparse.SUPPRESS,
                         help='emit machine-readable JSON (one object per update)')
     common.add_argument('--no-color', action='store_true', default=argparse.SUPPRESS,
                         help='disable ANSI and animated output')
-    p = argparse.ArgumentParser(prog='fast-transfer', parents=[common],
+    p = ClientParser(prog=invocation().replace('%', '%%'), parents=[common],
                                 description='Public data transfers  /  local HTTPS and private orders',
-                                epilog='Start offline with fast-transfer demo')
-    p.add_argument('--version', action='version', version='%(prog)s ' + VERSION)
+                                epilog='Start offline with %(prog)s doctor. Try %(prog)s local --help.')
+    p.add_argument('--version', action='store_true', help='show the client version and exit')
     sub = p.add_subparsers(dest='command')
     local_control.add_parser(sub, common)
     sub.add_parser('demo', parents=[common], help='preview a simulated order offline')
@@ -257,8 +294,12 @@ def run(args, display):
                 return 2 if view['state'] == 'held' else 0
             time.sleep(3)
 
-    manifest = load_manifest(args.manifest)
-    report = assess(manifest)
+    if args.command == 'check':
+        manifest = local_jobs.local_manifest(args.manifest)
+        report = local_jobs.assess_local(manifest)
+    else:
+        manifest = load_manifest(args.manifest)
+        report = assess(manifest)
     if report['status'] == 'accepted':
         entries = manifest['files']
         report['total_bytes'] = sum(e['size'] for e in entries)
@@ -288,9 +329,25 @@ def run(args, display):
 
 def main(argv=None):
     p = parser()
-    args = p.parse_args(argv)
+    argv = list(sys.argv[1:] if argv is None else argv)
+    try:
+        args = p.parse_args(argv)
+    except InputProblem:
+        if '--json' in argv:
+            print(json.dumps(dict(schema_version=1, status='rejected', reason='invalid_arguments')))
+        else:
+            print(f"{invocation()}  /  Invalid arguments. Try {invocation()} COMMAND --help.", file=sys.stderr)
+        return 2
     display = Display(args)
+    if args.version:
+        print(json.dumps(dict(schema_version=1, version=VERSION)) if display.json
+              else 'fast-transfer ' + VERSION)
+        return 0
     if args.command is None:
+        if display.json:
+            commands = next(a for a in p._actions if isinstance(a, argparse._SubParsersAction))
+            print(json.dumps(dict(schema_version=1, version=VERSION, commands=list(commands.choices))))
+            return 0
         print(display.title(VERSION))
         print('    Public data transfers\n')
         for name, label in [('tui', 'Monitor orders  /  try tui --demo'),
@@ -299,15 +356,27 @@ def main(argv=None):
                             ('check', 'Review a manifest'), ('download', 'Fetch and verify local files'),
                             ('submit', 'Queue an order'), ('status', 'Watch confirmed parts')]:
             print('    ' + display.paint(f'{name:<12}') + label)
-        print('\n    fast-transfer COMMAND --help')
+        print(f'\n    Start here  {display.program} doctor')
+        print(f'    Local jobs  {display.program} local --help')
+        print(f'    All options  {display.program} --help')
         return 0
     try:
         return run(args, display)
     except KeyboardInterrupt:
+        if display.json:
+            print(json.dumps(dict(schema_version=1, status='interrupted', reason='client_interrupted')))
+        elif getattr(args, 'watch', False):
+            print('   Stopped watching. The worker keeps running independently.')
+        elif getattr(args, 'action', '') in ('run', 'resume', 'retry'):
+            print('   Check local status DIR and use local resume DIR for interrupted jobs.')
         return 130
     except InputProblem as exc:
-        display.result({'status': exc.status, 'reason': exc.code})
+        display.result({**getattr(exc, 'intake_report', {}), 'status': exc.status, 'reason': exc.code})
         return 2 if exc.status == 'manual_review' else 1
+    except FileNotFoundError:
+        reason = 'job_directory_missing' if args.command == 'local' else 'local_io_or_network_failure'
+        display.result({'status': 'manual_review', 'reason': reason})
+        return 2
     except FileExistsError:
         display.result({'status': 'rejected', 'reason': 'output_exists'})
         return 1

@@ -14,8 +14,28 @@ import tempfile
 import time
 
 from .download import download_verified
-from .intake import InputProblem, load_manifest, require_accepted
+from .intake import InputProblem, assess, load_manifest
 from .space import BackendNeeds, SpaceGuard, SpaceProblem, preflight_workspace
+
+
+# Private order intake keeps its stricter, independent limits.
+LOCAL_FILES = 5000
+LOCAL_BYTES = 16 * 1024**2
+
+
+def assess_local(manifest):
+    if isinstance(manifest, dict) and isinstance(manifest.get("files"), list):
+        if len(manifest["files"]) > LOCAL_FILES:
+            return {
+                "status": "rejected",
+                "reasons": ["too_many_local_files"],
+                "files": [],
+            }
+    return assess(manifest, max_files=LOCAL_FILES)
+
+
+def local_manifest(path):
+    return load_manifest(path, max_bytes=LOCAL_BYTES)
 
 
 class StopRequested(Exception):
@@ -59,6 +79,7 @@ def save(path, data):
             os.replace(temp, path)
             with directory(path.parent) as fd:
                 os.fsync(fd)
+            return os.fstat(stream.fileno())
         finally:
             temp.unlink(missing_ok=True)
 
@@ -68,7 +89,9 @@ def read(path):
     with os.fdopen(fd, "rb") as f:
         info = os.fstat(fd)
         private(info)
-        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= 8 * 1024**2)
+        require(
+            stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= 2 * LOCAL_BYTES
+        )
         return json.load(f)
 
 
@@ -81,8 +104,16 @@ def check_spec(spec):
     for key in ("timeout", "max_file_bytes"):
         require(type(spec.get(key)) is int and spec[key] > 0, "invalid_download_budget")
     require(spec["timeout"] <= 2**31 - 1, "invalid_download_budget")
-    entries = require_accepted(spec.get("manifest"))
-    require(all(e["size"] <= spec["max_file_bytes"] for e in entries), "file_budget_exceeded")
+    report = assess_local(spec.get("manifest"))
+    if report["status"] != "accepted":
+        problem = InputProblem("intake_" + report["status"], report["status"])
+        problem.intake_report = report
+        raise problem
+    entries = spec["manifest"]["files"]
+    require(
+        all(e["size"] <= spec["max_file_bytes"] for e in entries),
+        "file_budget_exceeded",
+    )
     return entries
 
 
@@ -90,7 +121,7 @@ def submit(root, manifest, limit, timeout):
     spec = dict(
         version=1,
         nonce=secrets.token_hex(16),
-        manifest=load_manifest(manifest),
+        manifest=local_manifest(manifest),
         max_file_bytes=limit,
         timeout=timeout,
     )
@@ -102,7 +133,9 @@ def submit(root, manifest, limit, timeout):
     (meta / "parts").mkdir(mode=0o700)
     try:
         SpaceGuard(
-            {e["name"]: e["size"] for e in entries}, meta / "parts", BackendNeeds.source_only()
+            {e["name"]: e["size"] for e in entries},
+            meta / "parts",
+            BackendNeeds.source_only(),
         ).check()
     except SpaceProblem:
         (meta / "parts").rmdir()
@@ -129,15 +162,24 @@ def submit(root, manifest, limit, timeout):
 
 
 def view(entries, state):
+    interrupted = state["state"] in ("interrupted", "cancel_pending")
     rows = []
     for i, (entry, result) in enumerate(zip(entries, state["results"])):
         phase = "pending"
         if i == state["active"]:
-            phase = "downloading" if state["state"] == "running" else state["state"]
+            phase = state["state"]
+            if phase == "running":
+                phase = "checking" if state.get("checking") else "downloading"
         elif result:
             phase = "failed" if "reason" in result else "verified"
         rows.append(
-            dict(index=i, name=entry["name"], size=entry["size"], phase=phase, **(result or {}))
+            dict(
+                index=i,
+                name=entry["name"],
+                size=entry["size"],
+                phase=phase,
+                **(result or {}),
+            )
         )
     verified = [r for r in rows if r["phase"] == "verified"]
     return dict(
@@ -151,7 +193,8 @@ def view(entries, state):
         verified_bytes=sum(r["size"] for r in verified),
         total_bytes=sum(r["size"] for r in rows),
         current_bytes=state["current_bytes"],
-        active=state["active"],
+        active=None if interrupted else state["active"],
+        interrupted_file=state["active"] if interrupted else None,
     )
 
 
@@ -165,12 +208,34 @@ class Job:
             self.spec = read(self.meta / "spec.json")
         self.entries = check_spec(self.spec)
         self.id = digest(self.spec)
+        self._checkpoint = None
+
+    def checkpoint(self, row):
+        # This is the worker's own state, published by atomic replacement. Reuse
+        # it once under the lock, only while the exact private inode is current.
+        # A pause, cancel, external edit or chmod forces full validation.
+        info = save(self.path, row)
+        self._checkpoint = (info, row) if row["state"] == "running" else None
 
     @contextmanager
-    def locked(self):
+    def locked(self, *, worker=False):
         # This short metadata lock is independent of the long-lived worker lock.
         with directory(self.meta) as fd:
             fcntl.flock(fd, fcntl.LOCK_EX)
+            cached, self._checkpoint = self._checkpoint, None
+            if worker and cached:
+                info, previous = cached
+                current = self.path.lstat()
+                if (
+                    os.path.samestat(info, current)
+                    and current.st_ctime_ns == info.st_ctime_ns
+                    and current.st_mtime_ns == info.st_mtime_ns
+                    and current.st_size == info.st_size
+                    and current.st_nlink == 1
+                ):
+                    private(current)
+                    yield previous
+                    return
             row = read(self.path)
             require(isinstance(row, dict) and row.get("job_id") == self.id)
             require(
@@ -205,27 +270,36 @@ class Job:
                 require(row["results"][row["active"]] is None)
             else:
                 require(row["current_bytes"] == 0)
-            for entry, item in zip(self.entries, row["results"]):
-                if item is None:
-                    continue
-                require(isinstance(item, dict) and all(type(v) is str for v in item.values()))
-                for key in ("sha256", "md5"):
-                    if entry.get(key) and key in item:
-                        require(entry[key].lower() == item[key])
-                require(
-                    (
-                        item.keys() == {"reason"}
-                        and re.fullmatch(r"[a-z0-9_-]{1,80}", str(item["reason"]))
-                    )
-                    or (
-                        item.keys() == {"sha256", "md5"}
-                        and re.fullmatch("[0-9a-f]{64}", str(item["sha256"]))
-                        and re.fullmatch("[0-9a-f]{32}", str(item["md5"]))
-                    )
-                )
+            require(type(row.get("checking", False)) is bool)
+            if "receipts" in row:
+                previous = row["receipts"]
+                require(isinstance(previous, list) and len(previous) == len(self.entries))
+                self.validate_receipts(previous, success_only=True)
+            self.validate_receipts(row["results"])
             if row["state"] == "complete":
                 require(all(r and "sha256" in r for r in row["results"]))
             yield row
+
+    def validate_receipts(self, items, *, success_only=False):
+        for entry, item in zip(self.entries, items):
+            if item is None:
+                continue
+            require(isinstance(item, dict) and all(type(v) is str for v in item.values()))
+            for key in ("sha256", "md5"):
+                if entry.get(key) and key in item:
+                    require(entry[key].lower() == item[key])
+            require(
+                (
+                    not success_only
+                    and item.keys() == {"reason"}
+                    and re.fullmatch(r"[a-z0-9_-]{1,80}", str(item["reason"]))
+                )
+                or (
+                    item.keys() == {"sha256", "md5"}
+                    and re.fullmatch("[0-9a-f]{64}", str(item["sha256"]))
+                    and re.fullmatch("[0-9a-f]{32}", str(item["md5"]))
+                )
+            )
 
     def control(self, action):
         with self.locked() as row, directory(self.parts) as worker:
@@ -236,7 +310,10 @@ class Job:
                     row["state"] = "interrupted" if state != "cancelling" else "cancel_pending"
                 return view(self.entries, row)
             if action == "pause":
-                require(state in ("ready", "running", "paused", "pausing"), "job_not_pausable")
+                require(
+                    state in ("ready", "running", "paused", "pausing"),
+                    "job_not_pausable",
+                )
                 if idle:
                     self.discard_active(row)
                 row["state"] = "paused" if idle else "pausing"
@@ -266,19 +343,31 @@ class Job:
                 require(acquire(worker), "job_busy")
                 require(row["state"] in allowed[action], "invalid_job_transition")
                 self.discard_active(row)
-                row["state"] = "running"
-                save(self.path, row)
+                # Carry successful hashes across failed/paused rechecks, without
+                # crediting any file until this attempt actually verifies it.
+                receipts = row.setdefault("receipts", [None] * len(self.entries))
+                for i, result in enumerate(row["results"]):
+                    if result and "sha256" in result:
+                        receipts[i] = result
+                row.update(state="running", results=[None] * len(self.entries))
+                self.checkpoint(row)
             if started is not None:
                 started()
             for index, entry in enumerate(self.entries):
-                with self.locked() as row:
+                with self.locked(worker=True) as row:
                     if row["state"] != "running":
                         break
-                    require(not os.path.lexists(self.parts / entry["name"]), "local_stage_conflict")
-                    previous = row["results"][index]
-                    row.update(active=index, current_bytes=0)
-                    row["results"][index] = None
-                    save(self.path, row)
+                    require(
+                        not os.path.lexists(self.parts / entry["name"]),
+                        "local_stage_conflict",
+                    )
+                    previous = row["receipts"][index]
+                    row.update(
+                        active=index,
+                        current_bytes=0,
+                        checking=os.path.lexists(self.root / entry["name"]),
+                    )
+                    self.checkpoint(row)
                 try:
                     result = self.fetch(entry, previous, observe)
                 except StopRequested:
@@ -287,11 +376,13 @@ class Job:
                     result = dict(reason=exc.code)
                 except (OSError, http.client.HTTPException):
                     result = dict(reason="local_io_or_network_failure")
-                with self.locked() as row:
+                with self.locked(worker=True) as row:
                     row["results"][index] = result
+                    if "sha256" in result:
+                        row["receipts"][index] = None
                     row.update(active=None, current_bytes=0)
-                    save(self.path, row)
-            with self.locked() as row:
+                    self.checkpoint(row)
+            with self.locked(worker=True) as row:
                 self.discard_active(row)
                 count = sum(bool(r and "sha256" in r) for r in row["results"])
                 if row["state"] in ("pausing", "cancelling"):
@@ -300,7 +391,7 @@ class Job:
                     row["state"] = "complete"
                 else:
                     row["state"] = "partial" if count else "failed"
-                save(self.path, row)
+                self.checkpoint(row)
                 return view(self.entries, row)
 
     def fetch(self, entry, previous, observe):
@@ -313,11 +404,11 @@ class Job:
             now = time.monotonic()
             if last is not None and now - last < 0.5 and n < entry["size"]:
                 return
-            with self.locked() as row:
+            with self.locked(worker=True) as row:
                 if row["state"] != "running":
                     raise StopRequested
                 row["current_bytes"] = n
-                save(self.path, row)
+                self.checkpoint(row)
             if observe:
                 observe(entry, n, row["active"], target.exists())
             last = now
@@ -350,7 +441,10 @@ class Job:
                 )
             result = dict(md5=md5.hexdigest(), sha256=sha.hexdigest())
             for key, value in result.items():
-                require(not entry.get(key) or entry[key].lower() == value, "local_file_conflict")
+                require(
+                    not entry.get(key) or entry[key].lower() == value,
+                    "local_file_conflict",
+                )
                 require(
                     not previous or key not in previous or previous[key] == value,
                     "local_file_conflict",
@@ -364,9 +458,13 @@ class Job:
             progress=progress,
         )
         try:
-            with self.locked() as row:
+            with self.locked(worker=True) as row:
                 if row["state"] != "running":
                     raise StopRequested
+                require(
+                    not previous or all(previous[key] == result[key] for key in ("md5", "sha256")),
+                    "local_file_conflict",
+                )
                 os.link(stage, target)
                 with directory(self.root) as fd:
                     os.fsync(fd)

@@ -10,7 +10,7 @@ python3 -ISB scripts/build-client.py --output ./dist/fast-transfer
 ./dist/fast-transfer local list
 ```
 
-以上命令只访问本机。提交时须指定**尚不存在的目录**，父目录须已存在。使用原有公开文件清单契约，最多 100 个文件，单文件默认 1 GiB，超时默认每文件 1800 秒。提交时可设 `--max-file-bytes` 和 `--timeout`。按整批大小做空间预检，执行时继续按文件和写入进度检查。预检不锁定磁盘空间。
+以上命令只访问本机。提交时须指定**尚不存在的目录**，父目录须已存在。使用原有公开文件清单契约，本地任务和 check 最多 5,000 个文件、清单 16 MiB，私有订单和旧 download 入口仍限定 100 个文件、1 MiB，单文件默认 1 GiB，超时默认每文件 1800 秒。提交时可设 `--max-file-bytes` 和 `--timeout`。按整批大小做空间预检，执行时继续按文件和写入进度检查。预检不锁定磁盘空间。
 
 ## 多任务与后台执行
 
@@ -40,13 +40,13 @@ job=$("$ft" local status ./batch --json | python3 -c 'import json,sys;print("@"+
 | `fast-transfer local pause ./batch` | 可在另一终端请求暂停。正在等待网络响应时须等待读取返回或超时。 |
 | `fast-transfer local resume ./batch` | 恢复已暂停或意外中断的任务，在前台执行。 |
 | `fast-transfer local retry ./batch` | 复核部分完成、失败或已完成任务，仅下载缺失文件。 |
-| `fast-transfer local cancel ./batch` | 请求终止，保留已核验文件和本地记录。取消后不能再启动此任务。 |
+| `fast-transfer local cancel ./batch` | 请求终止，保留已核验文件和本地记录。取消后不能再启动此任务。交互式终端会询问，可用 --yes 确认。 |
 
-恢复粒度为文件。中途停止的文件从头下载。客户端将清单快照、设置、逐文件结果和未完成的临时文件保存在私有的 `.ft/` 下，请勿手动编辑或放入其他文件。临时文件通过长度和清单摘要校验后才发布到输出目录，不覆盖同名文件。恢复时对现有文件重新计算摘要，冲突时报告失败并保留原文件。核对冲突后可另行移走不匹配的文件再重试。
+每次恢复或补传开始时归零本轮核验计数，逐项重新核实，保留上次成功的摘要供比对。恢复粒度为文件。中途停止的文件从头下载。客户端将清单快照、设置、逐文件结果和未完成的临时文件保存在私有的 `.ft/` 下，请勿手动编辑或放入其他文件。临时文件通过长度和清单摘要校验后才发布到输出目录，不覆盖同名文件。恢复时对现有文件重新计算摘要，冲突时报告失败并保留原文件。核对冲突后可另行移走不匹配的文件再重试。
 
 ## 脚本约定
 
-加 `--json` 时，非观察模式输出一个 JSON 结果或错误对象。任务可按目录或 ID 定位，`job_id` 是本次提交的稳定标识。快照包含 `schema_version`、`state`、`completed`、`total`、`failed`、`verified_bytes`、`total_bytes`、`active`、`current_bytes` 和 `files`。活动文件索引从 0 开始，空闲时为 null。当前字节数也可能来自本地复核，不能当作已核验字节或网络速度。逐文件失败原因见 `files[].reason`。
+加 `--json` 时，非观察模式输出一个 JSON 结果或错误对象。任务可按目录或 ID 定位，`job_id` 是本次提交的稳定标识。快照包含 `schema_version`、`state`、`completed`、`total`、`failed`、`verified_bytes`、`total_bytes`、`active`、`current_bytes` 和 `files`。活动文件索引从 0 开始，空闲时为 null。列表中的 active_name、active_size 和 active_phase 对应正在处理的文件。中断时 active 为空，interrupted_file 和 current_bytes 保留最后的进度。当前字节数也可能来自本地复核，不能当作已核验字节或网络速度。逐文件失败原因见 `files[].reason`。
 
 - `ready` 等待启动，`running` 正在执行。收到 `pausing` 或 `cancelling` 后继续查询，直到出现 `paused` 或 `cancelled`。执行进程消失后，`interrupted` 可用 resume，`cancel_pending` 需再次执行 cancel 确认停止。
 - `partial` 表示部分通过，`failed` 表示没有文件通过。仅 `complete` 代表本地核验完成。查询只读上次记录，文件若曾被外部更改，请用 retry 复核。
@@ -59,4 +59,12 @@ job=$("$ft" local status ./batch --json | python3 -c 'import json,sys;print("@"+
 ```sh
 env -i PATH=/usr/bin:/bin /usr/bin/python3 -ISB tests/support/run_workflow_isolated.py \
   test_local_jobs test_client_cli test_dashboard test_safe_download test_intake test_space
+```
+
+## 本地批量回归
+
+在 Linux 测试机执行以下无网络测试。它用 1,000 个 12 字节合成文件演练请求、落盘、校验和恢复。首轮故意返回 5 个错误内容，检查有 995 个文件通过。第一轮 retry 应仅请求失败的 5 个文件，第二轮 retry 只做本地复核，网络请求数为 0。测试替代了网络响应和磁盘余量探测，结果仅反映当前文件系统上的处理开销。
+
+```sh
+env -i PATH=/usr/bin:/bin /usr/bin/python3 -ISB tests/support/run_workflow_isolated.py local_batch_acceptance
 ```

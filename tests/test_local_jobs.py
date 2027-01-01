@@ -133,6 +133,95 @@ class LocalJobs(unittest.TestCase):
             self.assertEqual(self.invoke("run", code=2)["state"], "failed")
         self.assertFalse(self.calls)
 
+    def test_retry_removes_unvisited_credit_but_preserves_previous_receipts(self):
+        from fast_transfer import local_control, local_jobs
+
+        self.invoke("submit")
+        done = self.invoke("run")
+        (self.output / "b.bin").unlink()
+        job = local_jobs.Job(self.output)
+
+        def cancel(entry, count, index, checking):
+            self.assertTrue(checking)
+            status = local_control.overview([done["job_id"]])["jobs"][0]
+            self.assertEqual(status["active_name"], "a.bin")
+            self.assertEqual(status["active_phase"], "checking")
+            self.assertEqual(status["active_size"], 5)
+            self.assertEqual(status["completed"], 0)
+            self.assertEqual(status["verified_bytes"], 0)
+            self.assertEqual(self.invoke("cancel")["state"], "cancelling")
+
+        row = job.execute("retry", cancel)
+        self.assertEqual(row["state"], "cancelled")
+        self.assertEqual(row["files"][1]["phase"], "pending")
+        self.assertLessEqual(row["verified_bytes"], 5)
+        with job.locked() as record:
+            self.assertEqual(record["receipts"][1]["sha256"], self.entries[1]["sha256"])
+        self.assertEqual(self.calls, ["a.bin", "b.bin"])
+
+    def test_index_snapshot_is_scoped_and_worker_crash_exposes_no_active_file(self):
+        from fast_transfer import local_control
+
+        job = self.invoke("submit")
+        self.assertEqual(local_control.overview([])["jobs"], [])
+        state = self.output / ".ft/state.json"
+        value = json.loads(state.read_text())
+        value.update(state="running", active=1, current_bytes=4)
+        state.write_text(json.dumps(value))
+        row = local_control.overview([job["job_id"]])["jobs"][0]
+        self.assertEqual(
+            (row["state"], row["active"], row["active_name"]), ("interrupted", None, None)
+        )
+        self.assertEqual((row["interrupted_file"], row["current_bytes"]), (1, 4))
+        self.assertFalse(self.calls)
+
+    def test_large_local_batch_private_limits_unchanged_and_details_on_rejection(self):
+        from fast_transfer import intake, local_jobs
+
+        files = [dict(self.entries[0], name=f"sample{i}.bin") for i in range(101)]
+        data = dict(schema_version=1, files=files)
+        self.manifest.write_text(json.dumps(data))
+        self.assertEqual(intake.assess(data)["status"], "rejected")
+        self.assertEqual(self.invoke("submit")["total"], 101)
+        self.assertEqual(
+            local_jobs.assess_local(dict(data, files=files * 50))["reasons"],
+            ["too_many_local_files"],
+        )
+        del files[2]["source"]
+        self.manifest.write_text(json.dumps(data))
+        row = self.invoke("submit", code=2)
+        self.assertEqual(row["files"][2]["reasons"][0]["code"], "source_provenance_required")
+        self.assertFalse(self.calls)
+
+    def test_invalid_json_command_never_echoes_values_and_ready_has_copyable_next_step(self):
+        from contextlib import redirect_stderr
+
+        for args in (
+            ["local", "status"],
+            ["local", "list", "--interval", "PRIVATE"],
+            ["--badflag", "https://example.org/PRIVATE"],
+            ["local", "can", "x"],
+        ):
+            err = io.StringIO()
+            with redirect_stderr(err):
+                result = self.local(*args[1:], code=2) if args[0] == "local" else None
+                if result is None:
+                    out = io.StringIO()
+                    with redirect_stdout(out):
+                        self.assertEqual(cli.main([*args, "--json"]), 2)
+                    self.assertNotIn("PRIVATE", out.getvalue())
+                    result = json.loads(out.getvalue())
+            self.assertEqual(result["reason"], "invalid_arguments")
+            self.assertEqual(err.getvalue(), "")
+        out = io.StringIO()
+        with patch.object(sys, "argv", ["./bin/my client"]), redirect_stdout(out):
+            self.assertEqual(
+                cli.main(["local", "submit", str(self.manifest), "-o", str(self.output)]), 0
+            )
+        self.assertIn("Download has not started", out.getvalue())
+        self.assertIn("'./bin/my client' local run @", out.getvalue())
+        self.assertFalse(self.calls)
+
     def test_corrupt_state_or_modified_spec_is_not_authorization(self):
         self.invoke("submit")
         path = self.output / ".ft/spec.json"
