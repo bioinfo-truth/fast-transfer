@@ -1,6 +1,9 @@
 """An opt-in, loopback-only view over the indexed local CLI jobs."""
 
+import errno
 import hmac
+import signal
+import stat
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -309,6 +312,27 @@ def add_parser(sub, common):
     )
 
 
+def _stop(signum, frame):
+    raise KeyboardInterrupt
+
+
+def _remove_own_session(path, original):
+    # Preserve files moved over the name or rewritten in place during service.
+    try:
+        current = path.lstat()
+        if (
+            os.path.samestat(original, current)
+            and stat.S_ISREG(current.st_mode)
+            and current.st_nlink == 1
+            and original.st_mtime_ns == current.st_mtime_ns
+            and original.st_size == current.st_size
+            and original.st_mode == current.st_mode
+        ):
+            path.unlink()
+    except OSError:
+        pass
+
+
 def command(args, display):
     require(0 <= args.port <= 65535, "invalid_web_port")
     require(
@@ -320,14 +344,22 @@ def command(args, display):
         download=args.allow_download,
         verify=args.allow_verify,
     )
-    with LocalServer(console, args.port) as server:
+    try:
+        listener = LocalServer(console, args.port)
+    except OSError as exc:
+        reason = "web_port_busy" if exc.errno == errno.EADDRINUSE else "web_loopback_unavailable"
+        raise InputProblem(reason, "manual_review") from None
+    with listener as server:
         link = server.origin + "/#" + server.token
         session = args.session_file
         identity = None
         if session:
-            write_new(session, json.dumps(dict(url=link)) + "\n")
-            identity = session.lstat()
+            identity = write_new(session, json.dumps(dict(url=link)) + "\n")
+        previous = {}
         try:
+            if threading.current_thread() is threading.main_thread():
+                for signum in (signal.SIGTERM, signal.SIGHUP):
+                    previous[signum] = signal.signal(signum, _stop)
             if display.json:
                 print(
                     json.dumps(
@@ -353,10 +385,8 @@ def command(args, display):
         except KeyboardInterrupt:
             return 0
         finally:
+            for signum, handler in previous.items():
+                signal.signal(signum, handler)
             if identity:
-                try:
-                    if os.path.samestat(identity, session.lstat()):
-                        session.unlink()
-                except OSError:
-                    pass
+                _remove_own_session(session, identity)
     return 0

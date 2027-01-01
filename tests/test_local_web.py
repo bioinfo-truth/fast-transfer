@@ -1,6 +1,8 @@
 """Exercise the real local web handler, CLI and jobs with no listening socket."""
 
+import errno
 import hashlib
+import signal
 import io
 import json
 import os
@@ -404,7 +406,11 @@ class Web(unittest.TestCase):
         def serve(*args, **kwargs):
             self.assertEqual(stat.S_IMODE(session.stat().st_mode), 0o600)
             self.assertEqual(json.loads(session.read_text()), {"url": ORIGIN + "/#" + TOKEN})
-            if replace:
+            if replace == "same_inode":
+                session.write_text("other content")
+            elif replace == "terminate":
+                signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+            elif replace:
                 other = self.root / "other"
                 other.write_text("keep")
                 other.replace(session)
@@ -431,6 +437,26 @@ class Web(unittest.TestCase):
         )
         self.assertCountEqual(actions, ["pause", "cancel"])
         self.assertEqual(session.read_text(), "keep")
+
+    def test_same_inode_rewrite_and_service_termination(self):
+        session = self.root / "PRIVATE-session"
+        previous = signal.getsignal(signal.SIGTERM)
+        self.run_session(session, replace="terminate")
+        self.assertFalse(session.exists())
+        self.assertEqual(signal.getsignal(signal.SIGTERM), previous)
+        self.run_session(session, replace="same_inode")
+        self.assertEqual(session.read_text(), "other content")
+
+    def test_bind_failures_have_distinct_recovery_hints_without_publishing_a_secret(self):
+        session = self.root / "PRIVATE-session"
+        for code, reason in [
+            (errno.EADDRINUSE, "web_port_busy"),
+            (errno.EPERM, "web_loopback_unavailable"),
+        ]:
+            with patch.object(web, "LocalServer", side_effect=OSError(code, "PRIVATE")):
+                result = self.command("--session-file", session, code=2)
+                self.assertEqual(result["reason"], reason)
+                self.assertFalse(session.exists())
 
     def test_existing_session_file_is_never_overwritten(self):
         session = self.root / "PRIVATE-session"

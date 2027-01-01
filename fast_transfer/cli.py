@@ -31,6 +31,8 @@ HINTS = {
     'delivery_review_mismatch': 'Check the full delivery ID in local deliveries @ID --json.',
     'operator_review_not_allowed': 'Check the original order with status ORDER_ID.',
     'delivery_review_required': 'Review the previous result and destination before an explicit retry.',
+    'web_port_busy': 'Choose an unused local port or pass --port 0.',
+    'web_loopback_unavailable': 'The local Web listener could not start. Try board --once in this environment.',
     'web_session_file_required': 'Supply --session-file NEW_FILE to keep the private access link out of logs.',
     'invalid_job_scope': 'Limit actions with --job FULL_ID. See local list --json.',
     'invalid_web_port': 'Select an available port from 1 to 65535, or 0 for automatic.',

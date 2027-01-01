@@ -319,11 +319,13 @@ def write_new(path, content):
         tmp.flush()
         os.fsync(tmp.fileno())
         os.link(tmp.name, path)
+        owned = os.fstat(tmp.fileno())
     fd = os.open(path.parent, os.O_DIRECTORY)
     try:
         os.fsync(fd)
     finally:
         os.close(fd)
+    return owned
 
 
 def _review(plan, args, display, size):
