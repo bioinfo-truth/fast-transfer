@@ -124,7 +124,7 @@ def run(args, root, locks):
         private = json.loads(session.read_text())["url"]
         assert private.startswith(origin + "/#")
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(
+            browser = getattr(playwright, args.engine).launch(
                 executable_path=args.browser,
                 headless=True,
                 args=[
@@ -132,7 +132,7 @@ def run(args, root, locks):
                     "--disable-default-apps",
                     "--disable-extensions",
                     "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
-                ],
+                ] if args.engine == "chromium" else [],
             )
             page = browser.new_page(
                 viewport={"width": 1440, "height": 940}, locale="zh-CN", timezone_id="Asia/Shanghai"
@@ -216,7 +216,7 @@ def run(args, root, locks):
             browser.close()
             assert not errors, errors
             print(
-                "Browser checks passed: responsive 320..1440, aliases, filtering, persistent recheck, confirmation and reload."
+                f"{args.engine} passed: responsive 320..1440, aliases, filtering, persistent recheck, confirmation and reload."
             )
     finally:
         server.send_signal(signal.SIGINT)
@@ -229,7 +229,8 @@ def run(args, root, locks):
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--client", type=Path, required=True)
-    p.add_argument("--browser", required=True)
+    p.add_argument("--engine", choices=("chromium", "firefox", "webkit"), default="chromium")
+    p.add_argument("--browser", help="explicit executable or the selected Playwright installation")
     p.add_argument("--screens", type=Path, required=True)
     with tempfile.TemporaryDirectory() as workspace, contextlib.ExitStack() as locks:
         run(p.parse_args(), Path(workspace), locks)

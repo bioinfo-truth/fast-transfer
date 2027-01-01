@@ -44,3 +44,15 @@
 仅在获准访问的机器间，可通过已有 SSH 配置在浏览器所在电脑上转发同一个本地端口。示例为 `ssh -N -L 127.0.0.1:8765:127.0.0.1:8765 "$SSH_ALIAS"`。保持链接里的主机和端口原样。不要将端口暴露到公网。
 
 会话链接相当于临时授权，不能发到聊天、日志或工单。浏览器会把片段中的凭据移出地址栏，放在当前标签页的会话存储里。关闭标签页后需重新打开完整链接。用 Ctrl+C、SIGTERM 或 SIGHUP 关闭服务时会清理本次创建的会话文件。如果发现文件已替换或被改写，就保留现场。强制终止后，残留文件中的旧链接也无法访问新的服务。
+
+## 浏览器回归
+
+在有 Playwright 和对应浏览器的开发环境执行。测试在独立目录生成六个合成任务，启动回环控制台并限制页面请求地址。不要选择包含私人文件的截图目录。下面的客户端应已核对来源和摘要。
+
+```sh
+python3 -IB tests/support/check_client_web.py --client ./ft --engine chromium --screens ./check-chromium
+python3 -IB tests/support/check_client_web.py --client ./ft --engine firefox --screens ./check-firefox
+python3 -IB tests/support/check_client_web.py --client ./ft --engine webkit --screens ./check-webkit
+```
+
+需指定安装位置时追加 `--browser` 和可执行文件路径。三种引擎使用同一组 320、390、822、1130 和 1440 像素视口，检查列表与搜索、进度、复验异常、操作确认和重载。Linux 上的视口回归不能证明真实移动设备或其他操作系统已经通过验收。
