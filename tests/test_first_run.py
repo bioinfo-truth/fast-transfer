@@ -92,6 +92,31 @@ class FirstRun(unittest.TestCase):
         self.assertFalse(file.exists())
         self.assertEqual(local_jobs.Job(self.output).control("status")["completed"], 1)
 
+    def test_unavailable_job_is_held_until_explicit_label_repair(self):
+        row = self.json("demo", "--local", "-o", self.output)
+        handle = "@" + row["job_id"][:12]
+        label = self.output / ".ft/label.json"
+        state = self.output / ".ft/state.json"
+        before = state.read_bytes()
+        for damaged in ("{}", "not JSON", '{"job_id":"another","label":"name"}'):
+            label.write_text(damaged)
+            label.chmod(0o600)
+            self.assertEqual(self.json("jobs")["jobs"][0]["state"], "unavailable")
+            for action in ("retry", "pause", "cancel", "verify", "report"):
+                result = self.json(action, handle, code=2)
+                self.assertEqual(result["reason"], "invalid_job_label")
+            self.assertEqual(state.read_bytes(), before)
+            self.assertEqual(self.json("label", handle, "Repaired")["state"], "complete")
+            self.assertEqual(self.json("jobs")["jobs"][0]["label"], "Repaired")
+
+    def test_mcp_parse_errors_cannot_be_confused_with_protocol_responses(self):
+        for flags in (["--json", "mcp", "--bad"], ["--no-color", "mcp", "--json", "--bad"]):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(cli.main(flags), 2)
+            self.assertFalse(out.getvalue())
+            self.assertEqual(json.loads(err.getvalue())["reason"], "invalid_arguments")
+
     def test_labels_reject_controls_unsafe_text_and_oversized_input(self):
         self.json("demo", "--local", "-o", self.output)
         for name in [

@@ -7,8 +7,10 @@ from pathlib import Path
 
 
 def reject(reason, hint, *, stdio=False):
-    if "--json" in sys.argv[1:] and not stdio:
-        print(json.dumps({"schema_version": 1, "status": "rejected", "reason": reason}))
+    if "--json" in sys.argv[1:]:
+        verb = next((a for a in sys.argv[1:] if a not in ("--json", "--no-color", "--version")), "")
+        print(json.dumps({"schema_version": 1, "status": "rejected", "reason": reason}),
+              file=sys.stderr if stdio or verb == "mcp" else sys.stdout)
     else:
         print(hint, file=sys.stderr)
     return 2

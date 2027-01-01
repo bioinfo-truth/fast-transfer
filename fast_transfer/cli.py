@@ -26,7 +26,7 @@ HINTS = {
     'invalid_sra_candidate': 'Review the archive record, public status, expected length and checksums.',
     'library_layout_unknown': 'Review the library layout in the source metadata.',
     'sra_toolkit_required': 'A compatible local SRA Toolkit is required for archive conversion.',
-    'invalid_job_label': 'Use 1..48 letters, numbers, spaces, dots, plus signs, underscores or hyphens.',
+    'invalid_job_label': 'Use label DIR NAME to set or repair a label of 1..48 letters, numbers, spaces, dots, plus signs, underscores or hyphens.',
     'delivery_record_changed': 'The receipt changed. Check local deliveries @ID --json before a new attempt.',
     'delivery_review_mismatch': 'Check the full delivery ID in local deliveries @ID --json.',
     'operator_review_not_allowed': 'Check the original order with status ORDER_ID.',
@@ -451,7 +451,10 @@ def main(argv=None):
         args = p.parse_args(argv)
     except InputProblem:
         if '--json' in argv:
-            print(json.dumps(dict(schema_version=1, status='rejected', reason='invalid_arguments')))
+            verb = next((a for a in argv if a not in ('--json', '--no-color', '--version')), '')
+            output = sys.stderr if verb == 'mcp' else sys.stdout
+            print(json.dumps(dict(schema_version=1, status='rejected', reason='invalid_arguments')),
+                  file=output)
         else:
             print(f"{invocation()}  /  Invalid arguments. Try {invocation()} COMMAND --help.", file=sys.stderr)
         return 2

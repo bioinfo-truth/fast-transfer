@@ -61,7 +61,14 @@ def indexed(job_id):
     return job
 
 
-def resolve(handle):
+def resolve(handle, *, repair_label=False):
+    job = _resolve(handle)
+    if not repair_label:
+        job.label()
+    return job
+
+
+def _resolve(handle):
     # '@' avoids interpreting a user directory named like a short ID as an order.
     if not handle.startswith("@"):
         return Job(Path(handle))
@@ -299,7 +306,7 @@ def command(args, display, size):
     if action == "label":
         from .local_jobs import validate_label
 
-        job = resolve(args.handle)
+        job = resolve(args.handle, repair_label=True)
         with job.locked():
             save(job.meta / "label.json", dict(job_id=job.id, label=validate_label(args.label)))
         show_job(job.control("status"), display, size)

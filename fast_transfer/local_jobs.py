@@ -257,6 +257,8 @@ class Job:
             label = read(self.meta / "label.json")
         except FileNotFoundError:
             return self.spec.get("label")
+        except (OSError, ValueError, RecursionError, OverflowError):
+            raise InputProblem("invalid_job_label", "manual_review") from None
         require(isinstance(label, dict) and label.get("job_id") == self.id, "invalid_job_label")
         return validate_label(label.get("label"))
 
@@ -370,13 +372,13 @@ class Job:
 
     def control(self, action, *, include_attempt=False):
         with self.locked() as row, directory(self.parts) as worker:
+            label = self.label()
             state = row["state"]
             idle = acquire(worker) or state not in ("running", "pausing", "cancelling")
             if action == "status":
                 if idle and state in ("running", "pausing", "cancelling"):
                     row["state"] = "interrupted" if state != "cancelling" else "cancel_pending"
                 snapshot = view(self.entries, row)
-                label = self.label()
                 if label:
                     snapshot["label"] = label
                 if include_attempt:
@@ -421,6 +423,7 @@ class Job:
         with directory(self.parts) as worker:
             with self.locked() as row:
                 require(acquire(worker), "job_busy")
+                self.label()
                 require(row["state"] in allowed[action], "invalid_job_transition")
                 self.discard_active(row)
                 # Carry successful hashes across failed/paused rechecks, without
