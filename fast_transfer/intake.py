@@ -63,12 +63,12 @@ def _text(value):
     return isinstance(value, str) and 0 < len(value) <= 1000 and all(ord(c) >= 32 for c in value)
 
 
-def assess(manifest):
+def assess(manifest, *, max_files=MAX_FILES):
     """Return safe reason codes; accepted means intake-ready, never delivered."""
     if (not isinstance(manifest, dict) or set(manifest) - {'schema_version', 'files'}
             or type(manifest.get('schema_version')) is not int or manifest['schema_version'] != 1
             or not isinstance(manifest.get('files'), list)
-            or not 1 <= len(manifest['files']) <= MAX_FILES):
+            or not 1 <= len(manifest['files']) <= max_files):
         return {'status': 'rejected', 'reasons': ['invalid_manifest'], 'files': []}
     rows, names = [], set()
     for index, entry in enumerate(manifest['files']):
@@ -152,11 +152,11 @@ def require_accepted(manifest):
     return manifest['files']
 
 
-def load_manifest(path):
+def load_manifest(path, *, max_bytes=MAX_MANIFEST_BYTES):
     try:
         with Path(path).open('rb') as f:
-            data = f.read(MAX_MANIFEST_BYTES + 1)
-        if len(data) > MAX_MANIFEST_BYTES:
+            data = f.read(max_bytes + 1)
+        if len(data) > max_bytes:
             raise InputProblem('manifest_too_large')
         def unique(pairs):
             result = {}
