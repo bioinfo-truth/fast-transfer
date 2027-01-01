@@ -111,7 +111,7 @@ def source_metadata(entry):
 def _provenance(spec):
     origin = spec.get("provenance") or {}
     kind = origin.get("kind")
-    if kind not in ("catalog", "ena", "https", "manifest"):
+    if kind not in ("catalog", "ena", "https", "manifest", "demo"):
         return {}
     public = {"kind": kind}
     accession = origin.get("accession")

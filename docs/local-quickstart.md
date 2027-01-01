@@ -1,8 +1,40 @@
 # 第一次在服务器上使用 fast-transfer
 
-先用两个小文本练习登记、运行、看进度和验收。你只需要 Linux、Python 3.10 以上版本和可执行的单文件客户端。整个练习不需要账号、密钥、仓库示例或网络。
+在 Linux x86_64 上可使用[自带运行时的单文件程序](native-client.md)。使用 Python 版本需要 Linux 和 Python 3.10 以上版本。下文把可执行文件称为 `./ft`。两种版本都可以完全离线试用。
 
-## 复制到终端运行
+## 一条命令完成第一次核验
+
+```sh
+./ft demo --local
+```
+
+命令在临时目录创建任务和两个文本文件，执行实际的本地检查、登记校验结果并从磁盘复验。看到 `2/2 verified` 和 `11 B` 后练习结束，临时文件会自动清理，任务不会留在列表里。只使用 `demo` 则演示既有订单的进度画面。
+
+想在看板或浏览器里继续操作，请给练习指定一个**新目录**。
+
+```sh
+./ft demo --local -o practice
+./ft jobs
+./ft label practice "本地练习 01"
+./ft board --once
+./ft verify practice --json
+./ft web
+```
+
+`web` 会在当前终端显示私有访问链接，默认只读。按 Ctrl+C 关闭。另见[浏览器使用方法](local-web.md)。在 `jobs` 显示的 ID 前保留 `@`，例如 `./ft status @123456789abc --watch`。练习任务只校验本地文件，删掉文件后补传也不会访问网络。
+
+| 常用简写 | 完整命令 |
+| --- | --- |
+| `jobs` 和 `board` | `local list` 和 `local tui` |
+| `status @ID` | `local status @ID`。按目录查询时使用 `local status DIR` |
+| `run`、`pause`、`resume`、`retry`、`cancel` | `local` 加同名操作和 `DIR` 或 `@ID` |
+| `verify`、`report`、`deliveries`、`label`、`register` | 复用同名 `local` 子命令的参数和返回值 |
+
+私有订单仍使用 `submit`、`status ORDER_ID` 和 `tui`。所有简写通过同一套参数检查。裸命令加 `--json` 可以查询命令和简写列表。
+
+## 逐步观察登记、执行和验收
+
+想自己创建清单时，可在装有 Python 的服务器上用下面的脚本逐步演练。
 
 把第一行改成你手上的客户端路径。以下脚本在 `/tmp` 下创建私有临时目录，临时切换工作目录、HOME 和任务索引，结束时自动清理。它不会碰你已有的任务。
 

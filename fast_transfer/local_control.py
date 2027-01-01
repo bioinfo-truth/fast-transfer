@@ -200,10 +200,12 @@ def show_list(result, display, size):
                 detail = f"      #{item['active'] + 1}  {size(item['current_bytes'])} / {size(item['active_size'])}  {item['active_name']}"
             else:
                 detail = "      " + item["label"]
-                if item["total"] > 1:
+                if item["total"] > 1 and not item.get("custom_label"):
                     detail += f"  +{item['total'] - 1} files"
-            if display.live and len(detail) > display.width:
-                detail = detail[: display.width - 3] + "..."
+            if display.live:
+                from .local_board import shorten
+
+                detail = shorten(detail, display.width)
             lines.append(detail)
         else:
             lines.append(text.rstrip())

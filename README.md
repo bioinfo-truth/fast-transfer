@@ -5,8 +5,9 @@
 ```sh
 python3 -ISB scripts/build-client.py --output ./ft
 ./ft doctor
-./ft local list
-./ft local tui --once
+./ft demo --local
+./ft jobs
+./ft board --once
 ```
 
 上面的命令不联网。首次使用可按[离线练习](docs/local-quickstart.md)创建并核对一个小任务。

@@ -183,6 +183,8 @@ class Entrypoint(Isolated):
         self.assertEqual(self.invoke("local", "list")["jobs"], [])
         for args in (
             ("local", "run", "batch"),
+            ("run", "batch"),
+            ("--no-color", "retry", "batch"),
             ("local", "retry", "batch"),
             ("local", "resume", "batch"),
             ("get", "manifest.json", "-o", "batch"),
@@ -192,6 +194,8 @@ class Entrypoint(Isolated):
             self.assertEqual(self.invoke(*args, code=2)["reason"], "container_download_disabled")
         for args in (
             ("local", "run", "batch", "--background"),
+            ("run", "batch", "-b"),
+            ("board",),
             ("local", "retry", "-b", "batch"),
             ("local", "resume", "batch", "-bb"),
             ("local", "tui"),

@@ -117,6 +117,8 @@ def check_spec(spec):
     for key in ("timeout", "max_file_bytes"):
         require(type(spec.get(key)) is int and spec[key] > 0, "invalid_download_budget")
     require(spec["timeout"] <= 2**31 - 1, "invalid_download_budget")
+    if "provenance" in spec:
+        require(isinstance(spec["provenance"], dict))
     if "label" in spec:
         validate_label(spec["label"])
     report = assess_local(spec.get("manifest"))
@@ -542,6 +544,10 @@ class Job:
                     "local_file_conflict",
                 )
             return result
+        # Practice jobs never contact a source, even when a previous output
+        # is missing on a later retry from the dashboard.
+        if (self.spec.get("provenance") or {}).get("kind") == "demo":
+            raise InputProblem("local_file_missing")
         if "transfer" in self.spec:
             from .local_routes import transfer
 

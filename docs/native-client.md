@@ -14,6 +14,7 @@ sha256sum ./ft
 chmod u+x ./ft
 ./ft --version --json
 ./ft doctor .
+./ft demo --local
 ./ft local list
 ./ft local tui --once
 ```

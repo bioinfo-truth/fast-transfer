@@ -256,12 +256,42 @@ def demo(display):
         display.order({**view, 'demo': True}, demo=True)
 
 
+SHORTCUTS = {
+    'jobs': 'list', 'board': 'tui',
+    **{name: name for name in ('run', 'pause', 'resume', 'retry', 'cancel', 'verify',
+                               'report', 'label', 'deliveries', 'register')},
+}
+
+
+def expand_shortcuts(argv):
+    """Only rewrite the top-level verb, never an argument or a private order ID."""
+    argv = list(argv)
+    for index, verb in enumerate(argv):
+        if verb in ('--json', '--no-color', '--version'):
+            continue
+        args = argv[index+1:]
+        action = SHORTCUTS.get(verb)
+        if verb == 'status':
+            if any(a.startswith('@') for a in args) and not any(
+                a.split('=', 1)[0] in ('--api', '--token-file') for a in args
+            ):
+                action = 'status'
+        if action:
+            return [*argv[:index], 'local', action, *args]
+        break
+    return argv
+
+
 class ClientParser(argparse.ArgumentParser):
     def __init__(self, *args, **kwargs):
         kwargs.setdefault('allow_abbrev', False)
         if sys.version_info >= (3, 14):
             kwargs.setdefault('color', False)
         super().__init__(*args, **kwargs)
+
+    def parse_args(self, args=None, namespace=None):
+        # Compose and the standalone client must authorize the same command.
+        return super().parse_args(expand_shortcuts(sys.argv[1:] if args is None else args), namespace)
 
     def error(self, message):
         # argparse messages can include raw token files, URLs and user input.
@@ -276,7 +306,9 @@ def parser():
                         help='disable ANSI and animated output')
     p = ClientParser(prog=invocation().replace('%', '%%'), parents=[common],
                                 description='Public data transfers  /  local HTTPS and private orders',
-                                epilog='Start offline with %(prog)s doctor. Try %(prog)s local --help.')
+                                epilog='Try %(prog)s demo --local. Shortcuts for local jobs include jobs, '
+                                       'board, status @ID, run, pause, resume, retry, cancel, verify, '
+                                       'report, label, deliveries and register. See %(prog)s local --help.')
     p.add_argument('--version', action='store_true', help='show the client version and exit')
     sub = p.add_subparsers(dest='command')
     from . import local_catalog, local_delivery, sources
@@ -288,7 +320,9 @@ def parser():
     local_control.add_parser(sub, common)
     from . import local_mcp
     local_mcp.add_parser(sub, common)
-    sub.add_parser('demo', parents=[common], help='preview a simulated order offline')
+    practice = sub.add_parser('demo', parents=[common], help='try a local job or a simulated order offline')
+    practice.add_argument('--local', action='store_true', help='run and verify two small text files offline')
+    practice.add_argument('-o', '--output', type=Path, metavar='DIR', help='keep the local practice job in a new directory')
     doctor = sub.add_parser('doctor', parents=[common], help='check local download prerequisites offline')
     doctor.add_argument('directory', type=Path, nargs='?', default=Path.cwd(),
                         help='existing parent of a future download directory')
@@ -342,6 +376,11 @@ def run(args, display):
         from . import tui
         return tui.run(args, display, size)
     if args.command == 'demo':
+        if args.local:
+            from . import local_demo
+            return local_demo.command(args, display, size)
+        if args.output:
+            raise InputProblem('invalid_arguments')
         demo(display)
         return 0
     if args.command == 'doctor':
@@ -417,25 +456,26 @@ def main(argv=None):
     if args.command is None:
         if display.json:
             commands = next(a for a in p._actions if isinstance(a, argparse._SubParsersAction))
-            print(json.dumps(dict(schema_version=1, version=VERSION, commands=list(commands.choices))))
+            print(json.dumps(dict(schema_version=1, version=VERSION, commands=list(commands.choices),
+                                  shortcuts={**SHORTCUTS, "status @ID": "status"})))
             return 0
         print(display.title(VERSION))
         print('    Public data transfers\n')
-        for name, label in [('plan', 'Preview an ID, public URL, catalog or manifest'),
-                            ('get', 'Fetch verified files or export metadata'),
-                            ('deliver', 'Preview delivery  /  destinations and sharing'),
-                            ('catalog', 'Pin local database versions'),
-                            ('tui', 'Monitor orders  /  try tui --demo'),
-                            ('demo', 'Preview transfer stages offline'), ('doctor', 'Test local setup'),
-                            ('local', 'Manage local jobs  /  try local tui --once'),
-                            ('web', 'Open a private local dashboard'),
-                            ('mcp', 'Serve local task tools over stdio'),
-                            ('check', 'Review a manifest'), ('download', 'Fetch and verify local files'),
-                            ('submit', 'Queue an order'), ('status', 'Watch confirmed parts')]:
-            print('    ' + display.paint(f'{name:<12}') + label)
-        print(f'\n    Start here  {display.program} doctor')
-        print(f'    Local jobs  {display.program} local --help')
-        print(f'    All options  {display.program} --help')
+        print(f'    Try offline  {display.program} demo --local')
+        print(f'    Check setup  {display.program} doctor\n')
+        for command, label in [
+                ('plan INPUT', 'Preview files, size and missing evidence'),
+                ('get INPUT -o DIR', 'Download to a new local job'),
+                ('jobs', 'List jobs and copy an @ID'),
+                ('board', 'Full-screen terminal dashboard'),
+                ('web', 'Private browser dashboard'),
+                ('status @ID --watch', 'Follow a local job'),
+                ('verify @ID', 'Check files on disk'),
+                ('deliver @ID', 'Preview delivery to a destination'),
+                ('mcp', 'Connect an AI client over stdio')]:
+            print('    ' + display.paint(f'{command:<22}') + label)
+        print(f'\n    Commands  {display.program} --help   /   {display.program} local --help')
+        print('    Automation  --json   /   Private orders  submit, status ORDER_ID, tui')
         return 0
     try:
         return run(args, display)
@@ -444,7 +484,7 @@ def main(argv=None):
             print(json.dumps(dict(schema_version=1, status='interrupted', reason='client_interrupted')))
         elif getattr(args, 'watch', False):
             print('   Stopped watching. The worker keeps running independently.')
-        elif getattr(args, 'action', '') in ('run', 'resume', 'retry'):
+        elif getattr(args, 'action', '') in ('run', 'resume', 'retry') or args.command == 'get':
             print('   Check local status DIR and use local resume DIR for interrupted jobs.')
         return 130
     except InputProblem as exc:

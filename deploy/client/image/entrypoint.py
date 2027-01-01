@@ -46,6 +46,8 @@ def main():
         elif args.action not in (
             "submit",
             "register",
+            "label",
+            "deliveries",
             "list",
             "status",
             "pause",
