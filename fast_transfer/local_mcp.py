@@ -3,9 +3,11 @@
 import json
 import re
 import sys
+from contextlib import suppress
 
 from . import local_control
 from .intake import InputProblem
+from .local_jobs import directory
 
 MODERN = "2026-07-28"
 LEGACY = ("2025-11-25", "2025-06-18")
@@ -57,7 +59,10 @@ SUMMARY = (
 # Job metadata is private. Never forward a new CLI field, file name or free-form
 # diagnostic just because it was added to a local snapshot.
 FILE_REASONS = {
-    "source_changed", "invalid_range_response", "invalid_range_checkpoint", "local_partial_changed",
+    "source_changed",
+    "invalid_range_response",
+    "invalid_range_checkpoint",
+    "local_partial_changed",
     "ambiguous_response_framing",
     "content_length_mismatch",
     "disk_budget_exceeded",
@@ -238,7 +243,14 @@ class Server:
     def list_jobs(self, arguments):
         if "after" in arguments and not valid_id(arguments["after"]):
             return failure("invalid_job_id")
-        keys = sorted(self.jobs) if self.jobs else local_control.registered_ids()
+        if self.jobs:
+            # Check the registry without listing out-of-scope IDs. A missing
+            # index is empty, but an unsafe one is a registry-wide error.
+            with suppress(FileNotFoundError), directory(local_control.index_root()):
+                pass
+            keys = sorted(self.jobs)
+        else:
+            keys = local_control.registered_ids()
         after = arguments.get("after", "")
         keys = [key for key in keys if key > after]
         # Filter *before* opening any job directories, including for scoped listings.
@@ -266,6 +278,10 @@ class Server:
         if type(offset) is not int or offset < 0 or type(failed_only) is not bool:
             return failure("invalid_page")
         job = local_control.indexed(key)
+        if action not in READ:
+            # Never act on a job that local_status cannot inspect. In particular,
+            # resolving the index alone does not validate all display metadata.
+            job.control("status")
         if action in VERIFY:
             from .local_report import verify
 
@@ -286,10 +302,13 @@ class Server:
                 data = failure("unexpected_arguments")
             else:
                 data = self.invoke(name.removeprefix("local_"), arguments)
-        except InputProblem as exc:
-            data = failure(exc.code if exc.code in ACTION_ERRORS else "job_unavailable")
-        except (OSError, ValueError, OverflowError, RecursionError):
-            data = failure("registry_unavailable" if name == "local_list" else "job_unavailable")
+        except (OSError, ValueError, OverflowError, RecursionError) as exc:
+            if name == "local_list":
+                data = failure("registry_unavailable")
+            elif isinstance(exc, InputProblem) and exc.code in ACTION_ERRORS:
+                data = failure(exc.code)
+            else:
+                data = failure("job_unavailable")
         return {
             "content": [{"type": "text", "text": encoded(data)}],
             "structuredContent": data,
@@ -418,6 +437,10 @@ def command(args, display, size):
             verify=args.allow_verify,
         )
     except ValueError:
+        if display.json:
+            error = {"schema_version": 1, "status": "rejected", "reason": "invalid_job_scope"}
+            print(encoded(error), file=sys.stderr)
+            return 2
         reason = (
             "Invalid --job. Use 64 lowercase hexadecimal characters."
             if args.job

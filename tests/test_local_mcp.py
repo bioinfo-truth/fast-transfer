@@ -314,6 +314,81 @@ class Stdio(unittest.TestCase):
             self.assertNotIn(b"PRIVATE", r.stderr)
             self.assertIn(b"local list --json", r.stderr)
 
+    def test_json_startup_errors_use_only_stderr(self):
+        for flags, reason in (
+            (["--json", "mcp", "--allow-download"], "invalid_job_scope"),
+            (["mcp", "--job", "PRIVATE", "--json"], "invalid_job_scope"),
+            (["--no-color", "--json", "mcp", "--PRIVATE"], "invalid_arguments"),
+            (["mcp", "--json", "--job"], "invalid_arguments"),
+        ):
+            result = subprocess.run(
+                [self.tool, *flags],
+                input=b"",
+                capture_output=True,
+                check=False,
+                cwd=self.root,
+                env=self.env,
+                timeout=5,
+            )
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, b"")
+            self.assertEqual(
+                json.loads(result.stderr),
+                {"schema_version": 1, "status": "rejected", "reason": reason},
+            )
+        self.start("--json")
+        self.assertEqual(self.call("local_list")["jobs"], [])
+
+    def test_registry_failure_is_not_a_single_unavailable_job(self):
+        job = self.job()
+        index = local_control.index_root()
+        state_home = self.env["XDG_STATE_HOME"]
+        for scope in ([], ["--job", job.id]):
+            with self.subTest(scoped=bool(scope)):
+                self.env["XDG_STATE_HOME"] = state_home
+                index.chmod(0o755)
+                self.start(*scope)
+                self.call("local_list", error="registry_unavailable")
+                index.chmod(0o700)
+                self.assertEqual(len(self.call("local_list")["jobs"]), 1)
+                self.env["XDG_STATE_HOME"] = "PRIVATE-relative"
+                self.start(*scope)
+                self.call("local_list", error="registry_unavailable")
+
+    def test_unavailable_label_or_unknown_state_blocks_every_action(self):
+        job = self.job()
+        other = self.job("PRIVATE-other")
+        file = job.root / entry(0)["name"]
+        file.write_bytes(DATA)
+        file.chmod(0o600)
+        self.start(
+            "--job",
+            job.id,
+            "--job",
+            other.id,
+            "--allow-control",
+            "--allow-verify",
+            "--allow-download",
+        )
+        label = job.meta / "label.json"
+        local_jobs.save(label, {"job_id": "PRIVATE", "label": "PRIVATE"})
+        for issue in ("broken_label", "unknown_state"):
+            with self.subTest(issue=issue):
+                if issue == "unknown_state":
+                    label.unlink()
+                    record = local_jobs.read(job.path)
+                    record["state"] = "PRIVATE-new-state"
+                    local_jobs.save(job.path, record)
+                before = job.path.read_bytes()
+                rows = {r["job_id"]: r for r in self.call("local_list")["jobs"]}
+                self.assertEqual(rows[job.id], {"job_id": job.id, "state": "unavailable"})
+                self.assertEqual(rows[other.id]["state"], "ready")
+                self.call("local_status", job_id=job.id, error="job_unavailable")
+                for name in ("verify", "pause", "cancel", "run", "resume", "retry"):
+                    self.call("local_" + name, job_id=job.id, confirm=True, error="job_unavailable")
+                self.assertEqual(job.path.read_bytes(), before)
+                self.assertEqual(file.read_bytes(), DATA)
+
     def test_permissions_confirmation_and_repeated_controls(self):
         job = self.job()
         other = self.job("other")
@@ -388,6 +463,76 @@ class Stdio(unittest.TestCase):
         self.start("--job", jobs[0], "--job", jobs[1])
         self.assertEqual([j["job_id"] for j in self.call("local_list")["jobs"]], sorted(jobs[:2]))
 
+    def test_mixed_batch_failed_only_pages_keep_file_indices_and_hide_labels(self):
+        job = self.job(count=207)
+        local_jobs.save(job.meta / "label.json", {"job_id": job.id, "label": "PRIVATE batch"})
+        for i, item in enumerate(job.entries):
+            file = job.root / item["name"]
+            file.write_bytes(DATA if i % 2 else b"x" * len(DATA))
+            file.chmod(0o600)
+        self.assertEqual(job.execute("run")["state"], "partial")
+        record = local_jobs.read(job.path)
+        record["results"][0]["reason"] = "private_provider_feedback"
+        local_jobs.save(job.path, record)
+        self.start()
+        self.assertEqual(self.call("local_list")["jobs"][0]["state"], "partial")
+        first = self.call("local_status", job_id=job.id, failed_only=True)
+        self.assertEqual((first["completed"], first["failed"], first["total"]), (103, 104, 207))
+        self.assertEqual(first["files"][0]["reason"], "file_failed")
+        self.assertEqual(first["files"][1]["reason"], "local_file_conflict")
+        second = self.call(
+            "local_status", job_id=job.id, failed_only=True, offset=first["next_offset"]
+        )
+        self.assertNotIn("next_offset", second)
+        self.assertEqual(
+            [r["index"] for r in first["files"] + second["files"]], list(range(0, 207, 2))
+        )
+
+    def test_two_stdio_clients_cannot_start_the_same_ready_job_twice(self):
+        job = self.job()
+        file = job.root / entry(0)["name"]
+        file.write_bytes(DATA)
+        file.chmod(0o600)
+        clients = []
+        for _ in range(2):
+            self.start("--job", job.id, "--allow-download")
+            clients.append(self.proc)
+        for proc in clients:
+            self.proc = proc
+            self.send(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 10,
+                    "method": "tools/call",
+                    "params": {
+                        "_meta": MODERN,
+                        "name": "local_run",
+                        "arguments": {"job_id": job.id, "confirm": True},
+                    },
+                }
+            )
+        replies = []
+        for proc in clients:
+            self.proc = proc
+            replies.append(self.receive()["result"])
+        self.assertCountEqual([reply["isError"] for reply in replies], [True, False])
+        success, failure = sorted(replies, key=lambda row: row["isError"])
+        self.assertEqual(success["structuredContent"]["state"], "started")
+        self.assertIn(
+            failure["structuredContent"]["reason"], ("invalid_job_transition", "job_busy")
+        )
+        self.assertEqual(self.finished(job.id)["state"], "complete")
+        self.assertEqual(file.read_bytes(), DATA)
+
+    def finished(self, job_id):
+        deadline = time.monotonic() + 6
+        while True:
+            result = self.call("local_status", job_id=job_id, failed_only=True)
+            if result["state"] != "running":
+                return result
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.02)
+
     def test_real_background_run_and_retry_with_existing_files(self):
         job = self.job()
         file = job.root / entry(0)["name"]
@@ -408,13 +553,7 @@ class Stdio(unittest.TestCase):
                 file.write_bytes(b"X" * len(DATA))
             started = self.call(action, job_id=job.id, confirm=True)
             self.assertEqual((started["state"], started["background"]), ("started", True))
-            deadline = time.monotonic() + 6
-            while True:
-                result = self.call("local_status", job_id=job.id, failed_only=True)
-                if result["state"] != "running":
-                    break
-                self.assertLess(time.monotonic(), deadline)
-                time.sleep(0.02)
+            result = self.finished(job.id)
             self.assertEqual(result["state"], expected)
         self.assertEqual(result["files"][0]["reason"], "local_file_conflict")
         self.call("local_resume", job_id=job.id, confirm=True, error="invalid_job_transition")
