@@ -15,7 +15,7 @@ import time
 
 from .download import download_verified
 from .intake import InputProblem, assess, load_manifest
-from .space import BackendNeeds, SpaceGuard, SpaceProblem, preflight_workspace
+from .space import BackendNeeds, SpaceGuard, preflight_workspace
 
 
 # Private order intake keeps its stricter, independent limits.
@@ -161,24 +161,7 @@ def submit_manifest(
     entries = check_spec(spec)
     require(len(json.dumps(spec).encode()) <= 2 * LOCAL_BYTES, "manifest_too_large")
     preflight_workspace(root.parent)
-    root.mkdir(mode=0o700)
-    meta = root / ".ft"
-    meta.mkdir(mode=0o700)
-    (meta / "parts").mkdir(mode=0o700)
-    try:
-        SpaceGuard(
-            {e["name"]: e["size"] for e in entries},
-            meta / "parts",
-            BackendNeeds.source_only(),
-        ).check()
-    except SpaceProblem:
-        (meta / "parts").rmdir()
-        meta.rmdir()
-        root.rmdir()
-        raise
-    if metadata is not None:
-        save(meta / "metadata.json", metadata)
-    save(meta / "spec.json", spec)
+    require(".ft" not in root.absolute().parts, "unsafe_local_job")
     state = dict(
         job_id=digest(spec),
         state="ready",
@@ -186,9 +169,37 @@ def submit_manifest(
         current_bytes=0,
         results=[None] * len(entries),
     )
-    save(meta / "state.json", state)
-    with directory(root) as fd:
-        os.fsync(fd)
+    # A failed metadata write must not reserve the destination or leave a
+    # partly readable job. Stage privately on the same filesystem. A racing
+    # writer that creates root first always wins, including an empty directory.
+    with tempfile.TemporaryDirectory(dir=root.parent, prefix=".ft-submit-") as staging:
+        meta = Path(staging) / ".ft"
+        meta.mkdir(mode=0o700)
+        (meta / "parts").mkdir(mode=0o700)
+        SpaceGuard(
+            {e["name"]: e["size"] for e in entries},
+            meta / "parts",
+            BackendNeeds.source_only(),
+        ).check()
+        if metadata is not None:
+            save(meta / "metadata.json", metadata)
+        save(meta / "spec.json", spec)
+        save(meta / "state.json", state)
+        root.mkdir(mode=0o700)
+        with directory(root) as fd:
+            current = os.fstat(fd)
+            try:
+                os.rename(meta, ".ft", dst_dir_fd=fd)
+            except OSError:
+                # Remove only our original, still-empty directory.
+                try:
+                    if os.path.samestat(root.lstat(), current):
+                        root.rmdir()
+                except OSError:
+                    pass
+                raise
+            os.fsync(fd)
+            require(os.path.samestat(root.lstat(), current), "job_identity_changed")
     parent = os.open(root.parent, os.O_DIRECTORY)
     try:
         os.fsync(parent)

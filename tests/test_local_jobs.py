@@ -133,6 +133,46 @@ class LocalJobs(unittest.TestCase):
             self.assertEqual(self.invoke("run", code=2)["state"], "failed")
         self.assertFalse(self.calls)
 
+    def test_metadata_failure_never_leaves_a_half_written_job(self):
+        from fast_transfer import local_jobs
+
+        save = local_jobs.save
+        for target in ("spec.json", "state.json"):
+            def fail_write(path, record):
+                save(path, record)
+                if path.name == target:
+                    raise OSError("simulated failure after metadata write")
+            with self.subTest(target=target), patch.object(local_jobs,"save",side_effect=fail_write):
+                self.invoke("submit", code=2)
+                self.assertFalse(self.output.exists())
+                self.assertEqual(list(self.root.glob(".ft-submit-*")),[])
+        with patch("fast_transfer.local_jobs.os.rename",side_effect=OSError("disk full")):
+            self.invoke("submit",code=2)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(self.invoke("submit")["state"],"ready")
+        self.assertEqual(self.calls,[])
+
+    def test_concurrent_destination_is_never_replaced_or_removed(self):
+        from fast_transfer import local_jobs
+
+        save = local_jobs.save
+        def competing_writer(path,record):
+            save(path,record)
+            if path.name == "state.json":
+                self.output.mkdir()
+                (self.output/"other.txt").write_text("other owner")
+        with patch.object(local_jobs,"save",side_effect=competing_writer):
+            self.assertEqual(self.invoke("submit",code=1)["reason"],"output_exists")
+        self.assertEqual((self.output/"other.txt").read_text(),"other owner")
+        self.assertFalse((self.output/".ft").exists())
+        self.assertFalse(list(self.root.glob(".ft-submit-*")))
+
+    def test_no_nested_job_in_a_private_ledger(self):
+        self.invoke("submit")
+        self.output = self.output/".ft"/"other"
+        self.assertEqual(self.invoke("submit",code=2)["reason"],"unsafe_local_job")
+        self.assertFalse(self.output.exists())
+
     def test_retry_removes_unvisited_credit_but_preserves_previous_receipts(self):
         from fast_transfer import local_control, local_jobs
 
