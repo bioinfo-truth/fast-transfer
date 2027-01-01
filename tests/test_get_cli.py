@@ -236,6 +236,44 @@ class GetCLI(unittest.TestCase):
             self.assertFalse(self.output.exists())
         self.assertEqual(self.calls, [])
 
+    def test_fresh_fingerprint_never_masks_invalid_structure_totals_or_mapping(self):
+        from copy import deepcopy
+        from fast_transfer.local_jobs import digest
+
+        fresh = self.json("plan", PROJECT, "--ena-report", self.rows)
+        cases = [
+            lambda p: p.update(total_bytes=10),
+            lambda p: p.update(total=True),
+            lambda p: p.update(origin="https://private.invalid/?key=SECRET"),
+            lambda p: p.update(retrieved_at="2026-02-31T17:00:00Z"),
+            lambda p: p.update(unrecognized="SECRET"),
+            lambda p: p["records"].__setitem__(0, None),
+            lambda p: p["records"][0].update(files=[[]]),
+            lambda p: p["records"][0].update(files=[p["records"][1]["files"][0]]),
+            lambda p: p["records"][0].update(index=False),
+            lambda p: p["records"][0].update(access="controlled"),
+            lambda p: p["records"][0].update(sample_accession="SAMN9876"),
+            lambda p: p["records"][0].update(sample_title="PRIVATE\nNEXT"),
+            lambda p: p["records"][0].update(files=[]),
+            lambda p: p["manifest"]["files"][0]["source"].update(study_accession="PRJNA1"),
+            lambda p: p["manifest"]["files"][0].update(size=None),
+            lambda p: p.update(kind="manifest"),
+        ]
+        for index, mutate in enumerate(cases):
+            with self.subTest(index=index):
+                plan = deepcopy(fresh)
+                plan.pop("plan_sha256")
+                mutate(plan)
+                plan["plan_sha256"]=digest(plan)
+                path = self.write("edited.json",plan)
+                for args in [("plan", path, "--format", "tsv", "-o", self.output),
+                             ("get", path, "--submit-only", "-o", self.output)]:
+                    result = self.json(*args,code=2)
+                    self.assertEqual(result["reason"],"plan_not_executable")
+                    self.assertNotIn("SECRET",json.dumps(result))
+                    self.assertFalse(self.output.exists())
+        self.assertFalse(self.calls)
+
     def test_versioned_catalog_source_is_pinned_in_the_job(self):
         source = dict(
             access="public", record_url="https://example.invalid/record", version="edition-A",

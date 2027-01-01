@@ -240,12 +240,18 @@ def _tsv(data):
         "md5",
         "sha256",
     )
-    writer.writerow(summary + origin + columns)
+    # Keep existing table layouts unchanged. A filtered worklist also carries the
+    # batch-wide counts so pending entries cannot be mistaken for failed ones.
+    totals = ()
+    if data.get("problems_only"):
+        totals = ("total", "completed", "failed", "total_bytes", "verified_bytes")
+    writer.writerow(summary + origin + columns + totals)
     header = [data[k] for k in summary] + [_cell(data["provenance"].get(k, "")) for k in origin]
+    counts = [data[k] for k in totals]
     for row in data["files"]:
         values = dict(row, mismatch=",".join(row.get("mismatch", [])))
         values.update({"source_" + k: v for k, v in row["source_checksums"].items()})
-        writer.writerow(header + [_cell(values.get(k, "")) for k in columns])
+        writer.writerow(header + [_cell(values.get(k, "")) for k in columns] + counts)
     return stream.getvalue()
 
 
@@ -289,8 +295,18 @@ def add_parser(commands, common):
         parser.add_argument(
             "--absolute-paths", action="store_true", help="include private absolute file paths"
         )
-        parser.add_argument(
+        filters = parser.add_mutually_exclusive_group()
+        filters.add_argument(
             "--failed-only", action="store_true", help="list only failures, keep whole-job totals"
+        )
+        filters.add_argument(
+            "--problems-only",
+            action="store_true",
+            help=(
+                "list files that fail this offline check, keep whole-job totals"
+                if action == "verify"
+                else "list pending, active and failed files, keep whole-job totals"
+            ),
         )
 
 
@@ -305,6 +321,9 @@ def command(args, display, size):
     if args.failed_only:
         data["files"] = [r for r in data["files"] if r["phase"] == "failed"]
         data["failed_only"] = True
+    elif getattr(args, "problems_only", False):
+        data["files"] = [r for r in data["files"] if r["phase"] != "verified"]
+        data["problems_only"] = True
     if args.absolute_paths:
         root = job.root.resolve(strict=True)
         for row in data["files"]:
@@ -331,10 +350,14 @@ def command(args, display, size):
             lines.append(f"   Recheck offline with {display.program} local verify @{job.id[:12]}")
         if args.absolute_paths:
             lines.append("   Directory    " + _text(job.root.resolve(strict=True)))
+        if data.get("problems_only"):
+            lines.append(f"   Unverified    {len(data['files'])}    Failed    {data['failed']}")
         for row in data["files"]:
             if "reason" in row:
                 detail = ", ".join(row.get("mismatch", []))
                 lines.append(f"   {row['name']}    {row['reason']}    {detail}".rstrip())
+            elif data.get("problems_only"):
+                lines.append(f"   {row['name']}    {row['phase']}")
         reasons = {row.get("reason") for row in data["files"]}
         if "unsafe_local_job" in reasons or "unsafe_local_file" in reasons:
             lines.append(

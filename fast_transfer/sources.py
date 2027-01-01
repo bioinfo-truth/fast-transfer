@@ -1,6 +1,7 @@
 """Plan and submit reviewed, local-only source snapshots."""
 
 import csv
+from datetime import datetime
 import io
 import json
 import os
@@ -139,28 +140,119 @@ def _raw(args):
     return _catalog(value)
 
 
-def _saved(plan):
-    # A fingerprint detects edits, it does not authenticate a supplied plan.
-    # The manifest still goes through the exact same local intake checks.
-    fingerprint = plan.pop("plan_sha256", None)
+def _matches_records(plan):
+    """Reconstruct the file columns, then reuse the parser for the saved source mapping."""
+    rows, offset = [], 0
+    files = plan["manifest"]["files"]
+    if len(plan["records"]) > len(files):
+        return False
+    for i, record in enumerate(plan["records"]):
+        if (
+            not isinstance(record, dict)
+            or type(record.get("index")) is not int
+            or record["index"] != i
+        ):
+            return False
+        names = record.get("files")
+        if not isinstance(names, list) or not names or offset + len(names) > len(files):
+            return False
+        batch = files[offset : offset + len(names)]
+        if names != [item["name"] for item in batch]:
+            return False
+        row = {key: record.get(key) for key in ena.FIELDS[:13]}
+        for field, key in (("ftp", "url"), ("bytes", "size"), ("md5", "md5")):
+            row["fastq_" + field] = ";".join(str(item.get(key, "")) for item in batch)
+        rows.append(row)
+        offset += len(batch)
+    if offset != len(files):
+        return False
+    checked = ena.parse(rows, plan["accession"], origin=plan["origin"])
+    return not checked["issues"] and all(
+        checked[k] == plan[k] for k in ("records", "accession", "manifest")
+    )
+
+
+def _consistent(plan):
+    kind = plan.get("kind")
+    keys = {
+        "kind",
+        "origin",
+        "records",
+        "issues",
+        "retrieved_at",
+        "manifest",
+        "plan_version",
+        "schema_version",
+        "metadata_only",
+        "total",
+        "record_count",
+        "total_bytes",
+        "status",
+    }
+    if kind in ("catalog", "ena"):
+        keys.add("accession")
     if (
-        plan.get("plan_version") != 1
-        or plan.get("status") != "ready"
-        or plan.get("metadata_only") is not False
-        or plan.get("issues") != []
-        or plan.get("kind") not in ("https", "manifest", "catalog", "ena")
-        or not isinstance(plan.get("records"), list)
-        or not isinstance(plan.get("retrieved_at"), str)
-        or not isinstance(plan.get("origin"), str)
-        or not isinstance(plan.get("manifest"), dict)
+        set(plan) != keys
+        or kind not in ("https", "manifest", "catalog", "ena")
+        or any(
+            type(plan[k]) is not int
+            for k in ("schema_version", "plan_version", "total", "total_bytes", "record_count")
+        )
+        or plan["schema_version"] != 1
+        or plan["plan_version"] != 1
+        or plan["status"] != "ready"
+        or plan["metadata_only"] is not False
+        or plan["issues"] != []
+        or not isinstance(plan["records"], list)
+        or not isinstance(plan["retrieved_at"], str)
+        or not isinstance(plan["manifest"], dict)
         or not isinstance(plan.get("accession", ""), str)
-        or fingerprint != digest(plan)
     ):
+        return False
+    timestamp = datetime.strptime(plan["retrieved_at"], "%Y-%m-%dT%H:%M:%SZ")
+    if timestamp.strftime("%Y-%m-%dT%H:%M:%SZ") != plan["retrieved_at"]:
+        return False
+    manifest = plan["manifest"]
+    if assess_local(manifest)["status"] != "accepted":
+        return False
+    files = manifest["files"]
+    if (
+        plan["total"] != len(files)
+        or plan["total_bytes"] != sum(item["size"] for item in files)
+        or plan["record_count"] != len(plan["records"])
+    ):
+        return False
+    if kind == "ena":
+        return plan["origin"] in ("file", "api") and _matches_records(plan)
+    if plan["records"]:
+        return False
+    if kind == "https":
+        source = files[0]["source"]
+        return (
+            manifest["schema_version"] == 2
+            and len(files) == 1
+            and source["kind"] == "https"
+            and plan["origin"] in ("provided", "head")
+            and (source["checksum_origin"] != "https_head" or plan["origin"] == "head")
+        )
+    if kind == "catalog":
+        local_catalog._reference(plan["accession"])
+        if manifest["schema_version"] != 1:
+            return False
+    return plan["origin"] == "file"
+
+
+def _saved(plan):
+    # Fingerprints detect edits but do not authenticate snapshots. A newly
+    # fingerprinted malformed file must not bypass the same intake checks.
+    plan = plan.copy()
+    fingerprint = plan.pop("plan_sha256", None)
+    try:
+        valid = fingerprint == digest(plan) and _consistent(plan)
+    except (ValueError, RecursionError, OverflowError):
+        valid = False
+    if not valid:
         raise InputProblem("plan_not_executable", "manual_review")
-    if plan["kind"] == "ena":
-        ena.identifier(plan.get("accession"))
-    if plan["kind"] == "catalog":
-        local_catalog._reference(plan.get("accession", ""))
     return {
         k: plan[k]
         for k in ("kind", "origin", "records", "issues", "retrieved_at", "manifest", "accession")

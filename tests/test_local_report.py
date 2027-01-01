@@ -300,3 +300,108 @@ class LocalReport(unittest.TestCase):
             self.put(i)
         self.assertEqual(local_report.verify(job)["completed"], 1000)
         self.assertEqual(job.control("status")["state"], "ready")
+
+    def test_problems_only_reports_pending_active_and_failed_without_reading_files(self):
+        job = self.submit([entry(0), entry(1, "=1+1"), entry(2), entry(3)])
+        for i in range(4):
+            self.put(i, content(9) if i == 1 else None)
+        active = []
+
+        def pause_after_check(entry, count, index, checking):
+            if index == 2:
+                active.append(json.loads(self.invoke("report", self.handle, "--problems-only", "--json")))
+                job.control("pause")
+
+        with patch.object(local_report, "_check_all", side_effect=AssertionError("report rechecked")):
+            self.assertEqual(job.execute("run", pause_after_check)["state"], "paused")
+            self.assertEqual(len(active), 1)
+            self.assertEqual([r["phase"] for r in active[0]["files"]], ["failed", "checking", "pending"])
+            dest = self.root / "pending.tsv"
+            report = json.loads(self.invoke("report", self.handle, "--problems-only", "--json",
+                                            "-o", dest))
+            text = self.invoke("report", self.output, "--problems-only")
+            failures = json.loads(self.invoke("report", self.handle, "--failed-only", "--json"))
+        self.assertEqual((report["mode"], report["state"]), ("report", "paused"))
+        self.assertTrue(report["problems_only"])
+        self.assertNotIn("failed_only", report)
+        self.assertEqual((report["completed"], report["failed"], report["total"]), (2, 1, 4))
+        self.assertEqual([r["index"] for r in report["files"]], [1, 3])
+        self.assertEqual([r["index"] for r in failures["files"]], [1])
+        self.assertNotIn("problems_only", failures)
+        self.assertNotIn(entry(0)["name"], text)
+        self.assertNotIn(entry(2)["name"], text)
+        self.assertIn("local_file_conflict", text)
+        self.assertIn("table-0003.txt    pending", text)
+        self.assertIn("2/4 verified", text)
+        self.assertIn("files not rechecked", text)
+        self.assertEqual(dest.stat().st_mode & 0o777, 0o600)
+        table = list(csv.DictReader(io.StringIO(dest.read_text()), delimiter="\t"))
+        self.assertEqual([r["phase"] for r in table], ["failed", "pending"])
+        self.assertEqual(table[0]["source_version"], "'=1+1")
+        for row in table:
+            for key in ("total", "completed", "failed", "total_bytes", "verified_bytes", "state"):
+                self.assertEqual(row[key], str(report[key]))
+
+    def test_problems_only_rechecks_stale_completion_and_exports_an_empty_worklist(self):
+        job = self.submit([entry(0), entry(1, "https://example.org/private"), entry(2)])
+        paths = [self.put(i) for i in range(3)]
+        job.execute("run")
+        paths[1].unlink()
+        self.put(2, content(8))
+        before = self.tree()
+        cached = json.loads(self.invoke("report", self.handle, "--problems-only", "--json"))
+        self.assertEqual((cached["mode"], cached["state"], cached["files"]), ("report", "complete", []))
+        dest = self.root / "current.json"
+        fresh = json.loads(self.invoke("verify", self.handle, "--problems-only", "--json",
+                                       "-o", dest, code=2))
+        self.assertEqual(json.loads(dest.read_bytes()), fresh)
+        self.assertEqual((fresh["mode"], fresh["state"], fresh["recorded_state"]),
+                         ("verify", "partial", "complete"))
+        self.assertEqual([r["index"] for r in fresh["files"]], [1, 2])
+        self.assertEqual([r["reason"] for r in fresh["files"]],
+                         ["local_file_missing", "local_file_conflict"])
+        self.assertEqual(fresh["files"][0]["source_version"], "[redacted]")
+        self.assertNotIn(str(self.root), dest.read_text())
+        self.assertEqual(self.tree(), before)
+        text = self.invoke("verify", self.output, "--problems-only", code=2)
+        self.assertIn("local_file_missing", text)
+        self.assertNotIn(entry(0)["name"], text)
+        self.put(1)
+        self.put(2)
+        for action in ("report", "verify"):
+            data = json.loads(self.invoke(action, self.handle, "--problems-only", "--json"))
+            self.assertEqual((data["completed"], data["total"], data["files"]), (3, 3, []))
+            table = self.invoke(action, self.handle, "--problems-only", "--format", "tsv")
+            self.assertEqual(len(table.splitlines()), 1)
+            self.assertIn("completed", table.splitlines()[0].split("\t"))
+            self.assertIn("Unverified    0", self.invoke(action, self.handle, "--problems-only"))
+
+    def test_problems_only_retains_demo_and_https_head_provenance_without_links(self):
+        demo = dict(kind="demo", accession="https://example.org/private", note="PRIVATE NOTE")
+        local_jobs.submit_manifest(self.output, dict(schema_version=1, files=[entry(0)]),
+                                   1024, 30, provenance=demo)
+        result = json.loads(self.invoke("report", self.output, "--problems-only", "--json"))
+        self.assertEqual(result["provenance"], {"kind": "demo"})
+        head = entry(1)
+        head["source"] = dict(kind="https", checksum_origin="https_head", access="public",
+                              record_url=head["url"], version="report-v2")
+        job = self.root / "head"
+        local_jobs.submit_manifest(job, dict(schema_version=2, scope="local", files=[head]),
+                                   1024, 30, provenance=dict(kind="https", accession=head["url"]))
+        data = json.loads(self.invoke("verify", job, "--problems-only", "--json", code=2))
+        self.assertEqual(data["provenance"], {"kind": "https"})
+        self.assertEqual(data["files"][0]["checksum_origin"], "https_head")
+        table = self.invoke("report", job, "--problems-only", "--format", "tsv")
+        self.assertIn("https_head", table)
+
+    def test_report_filters_are_mutually_exclusive(self):
+        self.submit([entry(0)])
+        dest = self.root / "ambiguous.json"
+        for action in ("verify", "report"):
+            stream = io.StringIO()
+            with redirect_stdout(stream):
+                code = cli.main(["local", action, self.handle, "--json", "--failed-only",
+                                 "--problems-only", "-o", str(dest)])
+            self.assertEqual(code, 2)
+            self.assertEqual(json.loads(stream.getvalue())["reason"], "invalid_arguments")
+            self.assertFalse(dest.exists())
