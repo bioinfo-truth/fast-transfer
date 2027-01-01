@@ -57,6 +57,7 @@ SUMMARY = (
 # Job metadata is private. Never forward a new CLI field, file name or free-form
 # diagnostic just because it was added to a local snapshot.
 FILE_REASONS = {
+    "source_changed", "invalid_range_response", "invalid_range_checkpoint", "local_partial_changed",
     "ambiguous_response_framing",
     "content_length_mismatch",
     "disk_budget_exceeded",

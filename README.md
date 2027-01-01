@@ -1,6 +1,6 @@
 # fast-transfer
 
-从公开编号、数据库版本或 HTTPS 链接开始，在命令行审查清单，批量下载并核验文件。当前开发版使用 Linux、Python 3.10+ 和标准库。下载到本机无需云盘账号，操作已有订单服务需要相应授权。
+从公开编号、数据库版本或 HTTPS 链接开始，在命令行审查清单，批量下载并核验文件。当前提供 [Linux x86_64 单文件程序](docs/native-client.md)与 Linux Python 3.10+ 版本。下载到本机无需云盘账号，操作已有订单服务需要相应授权。
 
 ```sh
 python3 -ISB scripts/build-client.py --output ./ft
@@ -15,11 +15,14 @@ python3 -ISB scripts/build-client.py --output ./ft
 | --- | --- |
 | 预览数据来源、只导出元数据、获取文件 | [plan 和 get](docs/source-plans.md) · [本地版本目录](docs/local-catalog.md) |
 | 查看进度、暂停、补传或取消 | [本地任务](docs/local-jobs.md) · [全屏看板](docs/local-board.md) |
+| 浏览器里筛选任务、查看异常 | [本机 Web 控制台](docs/local-web.md) |
 | 独立复验、导出 TSV 和 JSON | [核验与报告](docs/local-report.md) |
 | 大文件恢复与故障切换 | [分段下载与镜像](docs/local-ranges.md) |
 | 把核验结果送到另一处 | [六种交付方式](docs/local-delivery.md) |
 | 部署到另一台机器 | [SSH 安装与回滚](docs/deploy-client.md) · [Docker Compose](deploy/client/README.md) |
 | 接入 AI 助手 | [本机 MCP 服务](docs/local-mcp.md) |
+
+[![本机控制台界面，演示数据为合成文件](docs/images/fast-transfer-console.png)](docs/local-web.md)
 
 ## 既有人工交付 MVP
 

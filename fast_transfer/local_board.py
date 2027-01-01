@@ -7,6 +7,7 @@ from queue import Empty, SimpleQueue
 import sys
 from threading import Thread
 import time
+import unicodedata
 
 from . import local_control as local
 from .intake import InputProblem
@@ -191,11 +192,29 @@ class Board:
         return True
 
 
+def _width(char):
+    if unicodedata.combining(char):
+        return 0
+    return 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+
+
+def _clip(chars, width):
+    out = []
+    for char in chars:
+        width -= _width(char)
+        if width < 0:
+            break
+        out.append(char)
+    return "".join(out)
+
+
 def shorten(text, width):
-    if width is None or len(text) <= width:
+    if width is None or sum(map(_width, text)) <= width:
         return text
+    if width < 5:
+        return _clip(text, width)
     tail = min(12, (width - 3) // 2)
-    return text[:width - tail - 3] + "..." + text[-tail:]
+    return _clip(text, width - tail - 3) + "..." + _clip(reversed(text), tail)[::-1]
 
 
 def meter(label, count, total, size, width, unicode):
@@ -219,11 +238,11 @@ def handle(rows, index, width=12):
 
 
 def details(row, size, width, unicode, error=None):
-    """The batch label is the first file. Current bytes may be a local recheck."""
+    """Current bytes may be a local recheck. Labels can be user-defined."""
     if "total" not in row:
         return [], HINTS["unavailable"]
     lines = [
-        ("title", shorten("First file  " + row["label"], width)),
+        ("title", shorten(("Label  " if row.get("custom_label") else "First file  ") + row["label"], width)),
         ("verified", meter("Verified", row["verified_bytes"], row["total_bytes"], size, width, unicode)),
     ]
     if row["active"] is not None:
@@ -282,7 +301,8 @@ def layout(board, cols, height, size, unicode=False):
     if show_pct:
         title += " DONE"
     label_width = width - len(title) - 2
-    lines.append(("dim", title + ("  FIRST FILE" if label_width >= 10 else "")))
+    heading = "  LABEL" if any(row.get("custom_label") for row in rows) else "  FIRST FILE"
+    lines.append(("dim", title + (heading if label_width >= 10 else "")))
     capacity = min(12, height - len(body) - len(footer) - len(lines))
     start = max(0, min(board.cursor - capacity // 2, len(rows) - capacity))
     for i, item in enumerate(rows[start:start + capacity], start):

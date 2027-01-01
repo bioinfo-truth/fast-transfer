@@ -246,9 +246,8 @@ def _review(plan, args, display, size):
         print(_table(plan), end="")
     else:
         print(display.title(f"{plan['kind'].upper()}  /  {plan['status'].upper()}"))
-        print(
-            f"   {plan['record_count']} records    {plan['total']} files    {size(plan['total_bytes'])}"
-        )
+        prefix = f"{plan['record_count']} records    " if plan["kind"] == "ena" else ""
+        print(f"   {prefix}{plan['total']} files    {size(plan['total_bytes'])}")
         print("   No data files downloaded.")
         if args.output:
             print("   Saved " + args.format.upper() + "  " + _cell(args.output))
@@ -282,21 +281,24 @@ def _allow(args, plan, display, size, config):
     reasons = []
     if total > config["confirm_above_bytes"]:
         reasons.append("byte_threshold")
-    if total * 100 > volume.free * config["confirm_above_percent"]:
+    if plan.get("peak_bytes", total) * 100 > volume.free * config["confirm_above_percent"]:
         reasons.append("free_space_threshold")
     if not reasons or args.yes:
         return
     if not display.json and sys.stdin.isatty() and sys.stdout.isatty():
         try:
-            reply = input(
-                f"Download {plan['total']} files ({size(total)}) to this computer? [y/N] "
-            )
+            estimate = size(total)
+            if plan.get("peak_bytes", total) > total:
+                estimate += f" downloaded, up to {size(plan['peak_bytes'])} workspace"
+            reply = input(f"Download {plan['total']} files ({estimate}) to this computer? [y/N] ")
         except EOFError:
             reply = ""
         if reply.lower() in ("yes", "y"):
             return
     problem = InputProblem("download_confirmation_required", "manual_review")
     problem.intake_report = dict(reasons=reasons, planned_bytes=total, planned_files=plan["total"])
+    if "peak_bytes" in plan:
+        problem.intake_report["peak_bytes"] = plan["peak_bytes"]
     raise problem
 
 
@@ -349,6 +351,9 @@ def add_parser(sub, common):
             )
             cmd.add_argument("--max-file-bytes", type=int)
             cmd.add_argument("--timeout", type=int, help="seconds per file")
+            cmd.add_argument(
+                "--label", metavar="NAME", help="short display name for this local job"
+            )
             local_routes.add_options(cmd)
             cmd.add_argument("--config", type=Path, help="local JSON transfer policy")
             cmd.add_argument(
@@ -377,6 +382,11 @@ def command(args, display, size):
     if args.command == "plan" or args.metadata_only:
         return _review(plan, args, display, size)
     if plan["issues"]:
+        from . import archive_job
+
+        fallback = archive_job.command(args, plan, display, size)
+        if fallback is not None:
+            return fallback
         problem = InputProblem("plan_requires_review", "manual_review")
         problem.intake_report = dict(issues=plan["issues"], planned_files=plan["total"])
         raise problem
@@ -394,6 +404,7 @@ def command(args, display, size):
         args.max_file_bytes if args.max_file_bytes is not None else config["max_file_bytes"],
         args.timeout if args.timeout is not None else config["timeout"],
         transfer=transfer,
+        label=args.label,
         provenance=origin,
         metadata=plan["records"] if plan["kind"] == "ena" else None,
     )

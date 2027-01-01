@@ -73,17 +73,25 @@ def resolve(handle):
     return indexed(matches[0])
 
 
-def overview(ids=None):
+def overview(ids=None, *, include_attempt=False):
     rows = []
     for key in registered_ids() if ids is None else ids:
         try:
-            snapshot = indexed(key).control("status")
+            job = indexed(key)
+            snapshot = (
+                job.control("status", include_attempt=True)
+                if include_attempt
+                else job.control("status")
+            )
             files = snapshot.pop("files")
             i = snapshot["active"]
             snapshot["active_name"] = files[i]["name"] if i is not None else None
             snapshot["active_phase"] = files[i]["phase"] if i is not None else None
             snapshot["active_size"] = files[i]["size"] if i is not None else None
-            snapshot["label"] = files[0]["name"]
+            if "label" in snapshot:
+                snapshot["custom_label"] = True
+            else:
+                snapshot["label"] = files[0]["name"]
             rows.append(snapshot)
         except (OSError, ValueError, RecursionError, OverflowError):
             # Stale entries are visible but never rebound to a replacement directory.
@@ -236,9 +244,17 @@ def add_parser(sub, common):
 
     local_board.add_parser(commands, common)
     local_report.add_parser(commands, common)
-    deliveries = commands.add_parser("deliveries", parents=[common], help="show saved delivery summaries")
+    deliveries = commands.add_parser(
+        "deliveries", parents=[common], help="show saved delivery summaries"
+    )
     deliveries.add_argument("handle", metavar="DIR|@ID")
     submit_cmd = commands.add_parser("submit", parents=[common], help="validate and save offline")
+    rename = commands.add_parser(
+        "label", parents=[common], help="name a local job for list, TUI and web"
+    )
+    rename.add_argument("handle", metavar="DIR|@ID")
+    rename.add_argument("label", metavar="NAME")
+    submit_cmd.add_argument("--label", metavar="NAME", help="short local display name")
     submit_cmd.add_argument("manifest", type=Path, metavar="MANIFEST")
     submit_cmd.add_argument("-o", "--output-dir", type=Path, required=True, metavar="DIR")
     submit_cmd.add_argument("--max-file-bytes", type=int, default=1024**3)
@@ -277,8 +293,17 @@ def add_parser(sub, common):
 
 def command(args, display, size):
     action = args.action
+    if action == "label":
+        from .local_jobs import validate_label
+
+        job = resolve(args.handle)
+        with job.locked():
+            save(job.meta / "label.json", dict(job_id=job.id, label=validate_label(args.label)))
+        show_job(job.control("status"), display, size)
+        return 0
     if action == "deliveries":
         from . import local_delivery
+
         return local_delivery.command(args, display, size)
     if action in ("verify", "report"):
         from . import local_report
@@ -305,7 +330,9 @@ def command(args, display, size):
             args.interval,
         )
     if action == "submit":
-        row = submit(args.output_dir, args.manifest, args.max_file_bytes, args.timeout)
+        row = submit(
+            args.output_dir, args.manifest, args.max_file_bytes, args.timeout, label=args.label
+        )
         try:
             register(Job(args.output_dir))
         except (OSError, ValueError):
@@ -370,6 +397,8 @@ def show_job(row, display, size):
             f"   {done}/{total} verified    {size(row['verified_bytes'])} / {size(row['total_bytes'])}",
             "   " + display.bar(row["verified_bytes"], row["total_bytes"], display.width - 6),
         ]
+        if row.get("label"):
+            lines.insert(1, "   " + row["label"])
         if row.get("warning"):
             lines.append(
                 "   Job saved. Index unavailable. Use its directory or local register DIR."

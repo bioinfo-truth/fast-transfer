@@ -328,7 +328,7 @@ def command(args, display, size):
         if fresh:
             lines.append(f"   Job record unchanged    {data['recorded_state']}")
         else:
-            lines.append(f"   Recheck offline with {display.program} local verify DIR")
+            lines.append(f"   Recheck offline with {display.program} local verify @{job.id[:12]}")
         if args.absolute_paths:
             lines.append("   Directory    " + _text(job.root.resolve(strict=True)))
         for row in data["files"]:

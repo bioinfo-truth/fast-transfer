@@ -17,6 +17,23 @@ from .space import BackendNeeds, DiskProbe, preflight_workspace
 
 VERSION = '0.5.0-dev'
 HINTS = {
+    'sra_foreground_required': 'For archive-only fallback, use foreground get without -b or --submit-only.',
+    'invalid_sra_candidate': 'Review the archive record, public status, expected length and checksums.',
+    'library_layout_unknown': 'Review the library layout in the source metadata.',
+    'sra_toolkit_required': 'A compatible local SRA Toolkit is required for archive conversion.',
+    'invalid_job_label': 'Use 1..48 letters, numbers, spaces, dots, plus signs, underscores or hyphens.',
+    'delivery_record_changed': 'The receipt changed. Check local deliveries @ID --json before a new attempt.',
+    'delivery_review_mismatch': 'Check the full delivery ID in local deliveries @ID --json.',
+    'operator_review_not_allowed': 'Check the original order with status ORDER_ID.',
+    'delivery_review_required': 'Review the previous result and destination before an explicit retry.',
+    'web_session_file_required': 'Supply --session-file NEW_FILE to keep the private access link out of logs.',
+    'invalid_job_scope': 'Limit actions with --job FULL_ID. See local list --json.',
+    'invalid_web_port': 'Select an available port from 1 to 65535, or 0 for automatic.',
+    'absolute_directory_required': 'Create a private (0700) directory. Supply its absolute path.',
+    'unsafe_delivery_directory': 'Choose an existing owner-only directory (0700) without symlinks.',
+    'delivery_path_unavailable': 'Check that the full path and mount exist and are accessible.',
+    'ssh_invalid_host': 'Use a trusted SSH configuration alias, e.g. lab-transfer.',
+    'ssh_invalid_directory': 'Choose a home-relative directory, e.g. project/batch.',
     'delivery_confirmation_required': 'Review the target first, then confirm --apply --yes.',
     'apply_required': 'Use --apply to request a real transfer. Review costs first.',
     'verified_job_required': 'Only a complete local job can be delivered. Check local status.',
@@ -263,6 +280,8 @@ def parser():
     p.add_argument('--version', action='store_true', help='show the client version and exit')
     sub = p.add_subparsers(dest='command')
     from . import local_catalog, local_delivery, sources
+    from . import local_web
+    local_web.add_parser(sub, common)
     local_delivery.add_parser(sub, common)
     sources.add_parser(sub, common)
     local_catalog.add_parser(sub, common)
@@ -305,6 +324,9 @@ def run(args, display):
     if args.command in ('get', 'plan'):
         from . import sources
         return sources.command(args, display, size)
+    if args.command == 'web':
+        from . import local_web
+        return local_web.command(args, display)
     if args.command == 'deliver':
         from . import local_delivery
         return local_delivery.command(args, display, size)
@@ -406,6 +428,7 @@ def main(argv=None):
                             ('tui', 'Monitor orders  /  try tui --demo'),
                             ('demo', 'Preview transfer stages offline'), ('doctor', 'Test local setup'),
                             ('local', 'Manage local jobs  /  try local tui --once'),
+                            ('web', 'Open a private local dashboard'),
                             ('mcp', 'Serve local task tools over stdio'),
                             ('check', 'Review a manifest'), ('download', 'Fetch and verify local files'),
                             ('submit', 'Queue an order'), ('status', 'Watch confirmed parts')]:

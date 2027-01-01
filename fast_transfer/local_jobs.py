@@ -100,11 +100,25 @@ def digest(spec):
     return hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()
 
 
+def validate_label(value):
+    require(
+        isinstance(value, str)
+        and 1 <= len(value) <= 48
+        and value == value.strip()
+        and re.fullmatch(r"[\w][\w .+-]*", value)
+        and value.isprintable(),
+        "invalid_job_label",
+    )
+    return value
+
+
 def check_spec(spec):
     require(isinstance(spec, dict) and spec.get("version") == 1)
     for key in ("timeout", "max_file_bytes"):
         require(type(spec.get(key)) is int and spec[key] > 0, "invalid_download_budget")
     require(spec["timeout"] <= 2**31 - 1, "invalid_download_budget")
+    if "label" in spec:
+        validate_label(spec["label"])
     report = assess_local(spec.get("manifest"))
     if report["status"] != "accepted":
         problem = InputProblem("intake_" + report["status"], report["status"])
@@ -122,12 +136,12 @@ def check_spec(spec):
     return entries
 
 
-def submit(root, manifest, limit, timeout):
-    return submit_manifest(root, local_manifest(manifest), limit, timeout)
+def submit(root, manifest, limit, timeout, *, label=None):
+    return submit_manifest(root, local_manifest(manifest), limit, timeout, label=label)
 
 
 def submit_manifest(
-    root, manifest, limit, timeout, *, provenance=None, metadata=None, transfer=None
+    root, manifest, limit, timeout, *, provenance=None, metadata=None, transfer=None, label=None
 ):
     spec = dict(
         version=1,
@@ -136,6 +150,8 @@ def submit_manifest(
         max_file_bytes=limit,
         timeout=timeout,
     )
+    if label is not None:
+        spec["label"] = label
     if transfer is not None:
         spec["transfer"] = transfer
     if provenance:
@@ -176,7 +192,10 @@ def submit_manifest(
         os.fsync(parent)
     finally:
         os.close(parent)
-    return view(entries, state)
+    initial = view(entries, state)
+    if label:
+        initial["label"] = label
+    return initial
 
 
 def view(entries, state):
@@ -230,6 +249,14 @@ class Job:
         self.entries = check_spec(self.spec)
         self.id = digest(self.spec)
         self._checkpoint = None
+
+    def label(self):
+        try:
+            label = read(self.meta / "label.json")
+        except FileNotFoundError:
+            return self.spec.get("label")
+        require(isinstance(label, dict) and label.get("job_id") == self.id, "invalid_job_label")
+        return validate_label(label.get("label"))
 
     def checkpoint(self, row):
         # This is the worker's own state, published by atomic replacement. Reuse
@@ -292,6 +319,7 @@ class Job:
             else:
                 require(row["current_bytes"] == 0)
             require(type(row.get("checking", False)) is bool)
+            require(type(row.get("attempt", 0)) is int and row.get("attempt", 0) >= 0)
             if "receipts" in row:
                 previous = row["receipts"]
                 require(isinstance(previous, list) and len(previous) == len(self.entries))
@@ -338,14 +366,20 @@ class Job:
                 )
             )
 
-    def control(self, action):
+    def control(self, action, *, include_attempt=False):
         with self.locked() as row, directory(self.parts) as worker:
             state = row["state"]
             idle = acquire(worker) or state not in ("running", "pausing", "cancelling")
             if action == "status":
                 if idle and state in ("running", "pausing", "cancelling"):
                     row["state"] = "interrupted" if state != "cancelling" else "cancel_pending"
-                return view(self.entries, row)
+                snapshot = view(self.entries, row)
+                label = self.label()
+                if label:
+                    snapshot["label"] = label
+                if include_attempt:
+                    snapshot["attempt"] = row.get("attempt", 0)
+                return snapshot
             if action == "pause":
                 require(
                     state in ("ready", "running", "paused", "pausing"),
@@ -393,7 +427,11 @@ class Job:
                 for i, result in enumerate(row["results"]):
                     if result and "sha256" in result:
                         receipts[i] = result
-                row.update(state="running", results=[None] * len(self.entries))
+                row.update(
+                    state="running",
+                    results=[None] * len(self.entries),
+                    attempt=row.get("attempt", 0) + 1,
+                )
                 self.checkpoint(row)
             if started is not None:
                 started()

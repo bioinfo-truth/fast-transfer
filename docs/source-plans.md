@@ -12,7 +12,7 @@
 
 - `ACCESSION` 可以是公开 Run、项目、实验或样本编号。按[ENA 文件报告接口](https://ena-docs.readthedocs.io/en/latest/retrieval/programmatic-access/file-reports.html)查询 read_run，向固定 HTTPS 域名发起一次元数据请求。计划不会调用文件下载器。离线导入的是相同接口的原始 JSON 数组。字段见[解析器](../fast_transfer/ena.py)的 `FIELDS`。
 - `--metadata-only` 只输出公开记录，保留项目、样本、Run、实验、布局、平台、样本别名和日期，不推断分组。录入的受限项仅保留状态及定位依据。缺少公开证据、样本映射、文件长度或摘要时列出问题，不把短暂失败视作源站没有文件。
-- 默认保留全部可核对的 FASTQ.gz。配对至少要同时有同一 Run 的一端和二端。附加文件按原清单保留。仅有归档候选时标记 `sra_conversion_required`，当前版本不会自动安装依赖、转换或把归档当作已交付的 FASTQ。
+- 默认保留全部可核对的 FASTQ.gz。配对至少要同时有同一 Run 的一端和二端。附加文件按原清单保留。仅有归档候选时在计划中标记 `sra_conversion_required`。符合条件的前台获取可调用[已有的本地转换工具](local-archive.md)。没有可用工具时，明确列出缺项，继续处理同批中可直接获取的文件。不会自动安装依赖。
 - 计划和元数据文件均不覆盖旧文件。`-o` 加 .tsv 后缀自动选用表格，显式 `--format` 优先。TSV 每个文件一行，纯元数据时每个 Run 一行。保留完整私有 JSON 供复查和重放。
 - **计划可能含完整来源 URL、样本元数据和审核备注。** 请保存在私有目录，分享核验结果优先使用[任务报告](local-report.md)。API 和离线导入来源分别标记为 api 和 file。不受信任的文件须在执行前单独确认来源。
 
