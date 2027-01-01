@@ -236,6 +236,8 @@ def add_parser(sub, common):
 
     local_board.add_parser(commands, common)
     local_report.add_parser(commands, common)
+    deliveries = commands.add_parser("deliveries", parents=[common], help="show saved delivery summaries")
+    deliveries.add_argument("handle", metavar="DIR|@ID")
     submit_cmd = commands.add_parser("submit", parents=[common], help="validate and save offline")
     submit_cmd.add_argument("manifest", type=Path, metavar="MANIFEST")
     submit_cmd.add_argument("-o", "--output-dir", type=Path, required=True, metavar="DIR")
@@ -275,6 +277,9 @@ def add_parser(sub, common):
 
 def command(args, display, size):
     action = args.action
+    if action == "deliveries":
+        from . import local_delivery
+        return local_delivery.command(args, display, size)
     if action in ("verify", "report"):
         from . import local_report
 

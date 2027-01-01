@@ -16,6 +16,9 @@ python3 -ISB scripts/build-client.py --output ./ft
 | 预览数据来源、只导出元数据、获取文件 | [plan 和 get](docs/source-plans.md) · [本地版本目录](docs/local-catalog.md) |
 | 查看进度、暂停、补传或取消 | [本地任务](docs/local-jobs.md) · [全屏看板](docs/local-board.md) |
 | 独立复验、导出 TSV 和 JSON | [核验与报告](docs/local-report.md) |
+| 大文件恢复与故障切换 | [分段下载与镜像](docs/local-ranges.md) |
+| 把核验结果送到另一处 | [六种交付方式](docs/local-delivery.md) |
+| 部署到另一台机器 | [SSH 安装与回滚](docs/deploy-client.md) · [Docker Compose](deploy/client/README.md) |
 | 接入 AI 助手 | [本机 MCP 服务](docs/local-mcp.md) |
 
 ## 既有人工交付 MVP

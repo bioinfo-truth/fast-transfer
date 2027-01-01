@@ -17,6 +17,19 @@ from .space import BackendNeeds, DiskProbe, preflight_workspace
 
 VERSION = '0.5.0-dev'
 HINTS = {
+    'delivery_confirmation_required': 'Review the target first, then confirm --apply --yes.',
+    'apply_required': 'Use --apply to request a real transfer. Review costs first.',
+    'verified_job_required': 'Only a complete local job can be delivered. Check local status.',
+    'delivery_directory_conflict': 'Select a separate private destination outside the source job.',
+    'delivery_source_changed': 'Run local verify DIR before attempting another delivery.',
+    'redistribution_review_required': 'Operator orders require a reviewed v1 manifest.',
+    'operator_configuration_required': 'Configure the authorized operator API and a private token file.',
+    'operator_submission_unknown': 'Check the original order before submitting again.',
+    's3_sdk_unavailable': 'Use the Python client with an approved boto3 installation.',
+    's3_write_unknown': 'Check the remote object and its checksum before retrying.',
+    'ssh_publish_unknown': 'Verify the remote directory before retrying.',
+    'invalid_route_config': 'Check --connections, --chunk-bytes, --route and --retries.',
+    'mirror_mapping_required': 'Use --mirrors FILE for a batch of multiple files.',
     'plan_requires_review': 'Inspect plan INPUT --json and resolve the missing items first.',
     'download_confirmation_required': 'Review total bytes and free space. Use --yes to confirm.',
     'invalid_transfer_policy': 'Check the JSON keys and integer values in --config.',
@@ -249,7 +262,8 @@ def parser():
                                 epilog='Start offline with %(prog)s doctor. Try %(prog)s local --help.')
     p.add_argument('--version', action='store_true', help='show the client version and exit')
     sub = p.add_subparsers(dest='command')
-    from . import local_catalog, sources
+    from . import local_catalog, local_delivery, sources
+    local_delivery.add_parser(sub, common)
     sources.add_parser(sub, common)
     local_catalog.add_parser(sub, common)
     local_control.add_parser(sub, common)
@@ -291,6 +305,9 @@ def run(args, display):
     if args.command in ('get', 'plan'):
         from . import sources
         return sources.command(args, display, size)
+    if args.command == 'deliver':
+        from . import local_delivery
+        return local_delivery.command(args, display, size)
     if args.command == 'catalog':
         from . import local_catalog
         return local_catalog.command(args, display, size)
@@ -384,6 +401,7 @@ def main(argv=None):
         print('    Public data transfers\n')
         for name, label in [('plan', 'Preview an ID, public URL, catalog or manifest'),
                             ('get', 'Fetch verified files or export metadata'),
+                            ('deliver', 'Preview delivery  /  destinations and sharing'),
                             ('catalog', 'Pin local database versions'),
                             ('tui', 'Monitor orders  /  try tui --demo'),
                             ('demo', 'Preview transfer stages offline'), ('doctor', 'Test local setup'),
