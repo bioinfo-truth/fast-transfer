@@ -1,6 +1,6 @@
 # 在 Linux 个人账号中安装和回滚 ft
 
-已经拿到 [Linux x86_64 原生包](native-client.md) 和 `install-client.sh` 时，可以直接在目标服务器的终端操作。无需 Python 或管理员权限。固定入口是 `~/.fast-transfer-client/ft`，安装不会修改 PATH、登录脚本、已有系统程序或任务索引。脚本只读取本地文件，不下载软件。
+已经拿到 [Linux x86_64 或 ARM64 原生包](native-client.md) 和 `install-client.sh` 时，可以直接在目标服务器的终端操作。无需 Python 或管理员权限。固定入口是 `~/.fast-transfer-client/ft`，安装不会修改 PATH、登录脚本、已有系统程序或任务索引。脚本只读取本地文件，不下载软件。
 
 下面假设两个文件都在当前目录，客户端文件名为 `ft`。在源码仓库执行时，将 `./install-client.sh` 换成 `scripts/install-client.sh`。请先从可信来源取得安装脚本，并按发布记录核对脚本本身。客户端文件可以没有执行权限。
 
@@ -10,7 +10,7 @@
 sh ./install-client.sh --client ./ft
 ```
 
-`Plan only` 会列出包类型、入口和本地计算的 SHA-256，不会启动候选客户端或写入安装目录。无 Python 的服务器应看到 `Linux x86_64 native`。请从**可信发布记录**另取该构建的完整 64 位 SHA-256 和版本号。不要直接复制预览里的摘要充当可信凭据。填好下列变量后，最后一行完成安装或升级。
+`Plan only` 会列出包类型、入口和本地计算的 SHA-256，不会启动候选客户端或写入安装目录。无 Python 的服务器应根据 `uname -m` 看到 `Linux x86_64 native` 或 `Linux aarch64 native`。请从**可信发布记录**另取该构建的完整 64 位 SHA-256 和版本号。不要直接复制预览里的摘要充当可信凭据。填好下列变量后，最后一行完成安装或升级。
 
 ```sh
 release_sha=''
@@ -43,7 +43,7 @@ sh ./install-client.sh --rollback --sha256 "$old_sha" --version "$old_version" -
 
 ## 运行条件与排错
 
-目标系统需提供 `/bin/sh`、`flock` 和常用 GNU coreutils。原生包要求兼容的 Linux x86_64 动态库，Python zipapp 额外需要 Python 3.10 或更高版本。HOME 所在文件系统需允许执行、硬链接、目录锁与原子改名。
+目标系统需提供 `/bin/sh`、`flock` 和常用 GNU coreutils。原生包要求兼容的同架构 Linux 动态库，Python zipapp 额外需要 Python 3.10 或更高版本。HOME 所在文件系统需允许执行、硬链接、目录锁与原子改名。
 
 本机与 [SSH 部署](deploy-client.md)共用私有目录、锁和切换程序。版本文件按 `ft-完整摘要` 保留，安装目录权限为 0700，版本文件为 0500。脚本核对包的摘要与平台，在临时 HOME 中运行 `--version --json`，再次核对摘要后才原子切换 `ft` 符号链接。安装和回滚都需要显式 `--apply`。
 

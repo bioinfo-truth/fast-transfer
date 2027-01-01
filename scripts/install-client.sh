@@ -13,7 +13,10 @@ ft_receive() {
         case "$magic" in
             7f454c460201010[03]????????????????0[23]003e00*)
                 [ "$(uname -m)" = x86_64 ] || return 10
-                printf '%s\n' native;;
+                printf '%s\n' x86_64;;
+            7f454c460201010[03]????????????????0[23]00b700*)
+                [ "$(uname -m)" = aarch64 ] || return 10
+                printf '%s\n' aarch64;;
             23212f7573722f62696e2f656e7620707974686f6e330a) printf '%s\n' zipapp;;
             *) return 10;;
         esac
@@ -184,8 +187,8 @@ if [ "$mode" = install ]; then
     action=Install
     [ ! -L "$package" ] && [ -f "$package" ] && [ -r "$package" ] ||
         fail 'Select a readable local file, without a symbolic link.'
-    kind=$(ft_receive "$package" 2>/dev/null) || fail 'Select a Linux x86_64 client or a Python zipapp.'
-    if [ "$kind" = zipapp ]; then kind='Python zipapp (3.10+)'; else kind='Linux x86_64 native'; fi
+    kind=$(ft_receive "$package" 2>/dev/null) || fail 'Select a matching Linux x86_64 or ARM64 client or a Python zipapp.'
+    if [ "$kind" = zipapp ]; then kind='Python zipapp (3.10+)'; else kind="Linux $kind native"; fi
     hash=$(sha256sum < "$package") || fail 'Unable to calculate SHA-256 for the local file.'
     actual=${hash%% *}
     [ -z "$digest" ] || [ "$digest" = "$actual" ] || fail 'Local SHA-256 mismatch. Check the release.'
@@ -208,7 +211,7 @@ fi
 previous=$(ft_receive "$mode" "$digest" "$version" < "$package" 2>/dev/null)
 case "$?" in
     0) ;;
-    10) fail 'Check the package type and platform. Native clients need Linux x86_64.';;
+    10) fail 'Check the package type and platform. Use a matching Linux x86_64 or ARM64 client.';;
     11) fail 'Unsafe HOME or unrelated installation. Check ownership and permissions.';;
     12) fail 'Package SHA-256 mismatch. Check the release before retrying.';;
     13) fail 'Client version check failed. Check --version, compatibility and execute permissions.';;

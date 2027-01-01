@@ -20,7 +20,7 @@ SSH = (
     "-o", "PermitLocalCommand=no", "-o", "ConnectTimeout=15",
 )
 ERRORS = {
-    10: "Check the package type and target. The native client needs Linux x86_64.",
+    10: "Check the package type and target. Use a matching Linux x86_64 or ARM64 client.",
     11: "Unsafe or unrelated installation. Check the private directory and its ownership.",
     12: "Remote SHA-256 mismatch. Check the release before retrying.",
     13: "Client version check failed. Check --version and the executable package.",
@@ -35,7 +35,7 @@ UNKNOWN = "No verified reply. Check SSH access, the trusted host key and the act
 
 # Only this reviewed, fixed receiver from the companion installer may run
 # over SSH. Local paths, user input and package bytes are passed separately.
-RECEIVER_SHA256 = "349f9a0d0042af0f0751aaca54d2ef7f558ca87a3dc83faf807105a5c4d784b0"
+RECEIVER_SHA256 = "fe47aea671372bf817917e61ef8b480e8c19f29ae820b835f5f9976d7ebd0d02"
 BEGIN = b"# BEGIN FT RECEIVER\n"
 END = b"# END FT RECEIVER\n"
 
@@ -59,8 +59,8 @@ def package_kind(first):
     if first.startswith(b"#!/usr/bin/env python3\n"):
         return "Python zipapp"
     if (len(first) >= 20 and first[:7] == b"\x7fELF\x02\x01\x01"
-            and first[7] in (0, 3) and first[16:20] in (b"\x02\x00>\x00", b"\x03\x00>\x00")):
-        return "Linux x86_64 ELF"
+            and first[7] in (0, 3) and first[16:18] in (b"\x02\x00", b"\x03\x00")):
+        return {62: "Linux x86_64 ELF", 183: "Linux ARM64 ELF"}.get(int.from_bytes(first[18:20], "little"))
     return None
 
 
@@ -71,7 +71,7 @@ def main(argv=None):
     )
     parser.add_argument("--host", required=True, metavar="ALIAS", help="trusted SSH config alias")
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--client", type=Path, metavar="FILE", help="Linux x86_64 ELF or Python zipapp")
+    mode.add_argument("--client", type=Path, metavar="FILE", help="Linux x86_64 or ARM64 ELF or Python zipapp")
     mode.add_argument("--rollback", action="store_true", help="activate a retained package by SHA-256")
     parser.add_argument("--sha256", type=str.lower, metavar="HEX", help="trusted release SHA-256")
     parser.add_argument("--version", metavar="VERSION", help="expected client version")

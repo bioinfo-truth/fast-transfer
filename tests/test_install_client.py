@@ -98,7 +98,8 @@ class Local(Sandbox):
 
     def test_preview_refuses_wrong_package_and_unsupported_native_architecture(self):
         package = self.root / "other"
-        for body in (b"plain text", b"\x7fELF\x02\x01\x01" + bytes(9) + b"\x03\0\xb7\0" + bytes(3)):
+        other = 62 if os.uname().machine == "aarch64" else 183
+        for body in (b"plain text", b"\x7fELF\x02\x01\x01" + bytes(9) + bytes([3,0,other,0]) + bytes(3)):
             package.write_bytes(body)
             self.assertIn("x86_64", self.invoke("--client", package, code=1))
             self.apply(package, "1.0", code=1)
@@ -193,7 +194,7 @@ class Native(Sandbox):
         package = self.root / "ft"
         shutil.copyfile(CLIENT, package)
         package.chmod(0o600)
-        self.assertIn("Linux x86_64 native", self.invoke("--client", package))
+        self.assertIn(f"Linux {os.uname().machine} native", self.invoke("--client", package))
         self.assertFalse(self.install.exists())
         self.assertIn("version check failed", self.apply(package, "999.0-test", code=1))
         self.assertFalse(self.active.exists())

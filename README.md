@@ -1,6 +1,6 @@
 # fast-transfer
 
-从公开编号、数据库版本或 HTTPS 链接开始，在命令行审查清单，批量下载并核验文件。当前提供 [Linux x86_64 单文件程序](docs/native-client.md)与 Linux Python 3.10+ 版本。下载到本机无需云盘账号，操作已有订单服务需要相应授权。
+从公开编号、数据库版本或 HTTPS 链接开始，在命令行审查清单，批量下载并核验文件。当前提供 [Linux x86_64 和 ARM64 单文件程序](docs/native-client.md)与 Linux Python 3.10+ 版本。下载到本机无需云盘账号，操作已有订单服务需要相应授权。
 
 ```sh
 python3 -ISB scripts/build-client.py --output ./ft

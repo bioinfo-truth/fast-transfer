@@ -10,7 +10,7 @@
 
 | 客户端 | 目标服务器要求 |
 | --- | --- |
-| [原生单文件包](native-client.md) | Linux x86_64，动态库与该构建兼容。安装、切换及运行都可在没有 Python 的服务器上完成。 |
+| [原生单文件包](native-client.md) | Linux x86_64 或 ARM64（aarch64），架构和动态库与该构建兼容。安装、切换及运行都可在没有 Python 的服务器上完成。 |
 | Python zipapp | 目标服务器的 `PATH` 中有可执行的 Python 3.10 以上版本。 |
 
 下面的 `lab-transfer` 是示例，请替换成已核对主机密钥、已配置非交互登录的 SSH 别名。用户名、端口和密钥配置由本机 SSH 管理。把 `client` 改成手上的包路径。

@@ -224,7 +224,7 @@ class Artifact(unittest.TestCase):
 
         uname = tools / "uname"
         uname.unlink()
-        uname.write_text("#!/bin/sh\nif [ \"$1\" = -m ]; then echo aarch64; else echo Linux; fi\n")
+        uname.write_text("#!/bin/sh\nif [ \"$1\" = -m ]; then echo unsupported-arch; else echo Linux; fi\n")
         uname.chmod(0o700)
         self.assertIn("x86_64", apply(BINARY, expected, code=1))
         self.assertFalse(active.exists())

@@ -1,4 +1,4 @@
-"""Bundle the allowlisted client with its Python runtime for Linux x86_64."""
+"""Bundle the allowlisted client with its Python runtime for Linux x86_64 or ARM64."""
 
 import argparse
 import hashlib
@@ -16,6 +16,7 @@ import tempfile
 
 SCRIPTS = Path(__file__).resolve().parent
 PYINSTALLER = "6.20.0"
+ELF_MACHINES = {"x86_64": 62, "aarch64": 183}
 
 
 def inspect_bundle(binary, modules):
@@ -38,8 +39,9 @@ def inspect_bundle(binary, modules):
 
 
 def build(output):
-    if sys.platform != "linux" or platform.machine() != "x86_64" or sys.version_info < (3, 10):
-        raise SystemExit("Build on Linux x86_64 with Python 3.10 or newer.")
+    machine = platform.machine()
+    if sys.platform != "linux" or machine not in ELF_MACHINES or sys.version_info < (3, 10):
+        raise SystemExit("Build on Linux x86_64 or ARM64 with Python 3.10 or newer.")
     if os.path.lexists(output):
         raise SystemExit("Choose a new --output path. The existing file was left intact.")
     try:
@@ -81,6 +83,11 @@ def build(output):
         subprocess.run([*args, entry], cwd=work, env=env, check=True)
 
         binary = work / "dist/ft"
+        with binary.open("rb") as stream:
+            header = stream.read(20)
+        if (len(header) != 20 or header[:7] != b"\x7fELF\x02\x01\x01"
+                or int.from_bytes(header[18:20], "little") != ELF_MACHINES[machine]):
+            raise SystemExit("The executable architecture differs from the builder.")
         inspect_bundle(binary, modules)
         binary.chmod(0o700)
         # Ensure that a missing system Python cannot be masked by the builder.
@@ -96,7 +103,7 @@ def build(output):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--output", required=True, type=Path, help="new Linux x86_64 executable")
+    parser.add_argument("--output", required=True, type=Path, help="new Linux executable for the build host architecture")
     try:
         build(parser.parse_args().output)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:

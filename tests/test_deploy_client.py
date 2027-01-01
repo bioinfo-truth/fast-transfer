@@ -145,10 +145,18 @@ class Deployment(unittest.TestCase):
         self.assertFalse(self.log.exists())
         self.assertFalse(self.install.exists())
 
+    def test_recognizes_linux_elf_architectures_in_preview_without_running_them(self):
+        artifact=self.root / "foreign"
+        for name, machine in (("x86_64",62),("ARM64",183)):
+            for kind in (2,3):
+                artifact.write_bytes(b"\x7fELF\x02\x01\x01"+bytes(9)+bytes([kind,0,machine,0]))
+                self.assertIn(name,self.invoke("--host",ALIAS,"--client",artifact))
+        self.assertFalse(self.log.exists())
+
     def test_rejects_incompatible_elf_before_ssh(self):
         artifact = self.root / "unsupported"
         for header in (
-            b"\x7fELF", b"\x7fELF\x02\x01\x01" + bytes(9) + b"\x03\x00\xb7\x00",
+            b"\x7fELF", b"\x7fELF\x02\x01\x01" + bytes(9) + b"\x03\x00\x28\x00",
             b"\x7fELF\x01\x01\x01" + bytes(9) + b"\x02\x00>\x00",
         ):
             artifact.write_bytes(header)
