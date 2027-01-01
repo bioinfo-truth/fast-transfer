@@ -103,6 +103,15 @@ def collect(args, rev):
     if not re.fullmatch(r"[a-zA-Z0-9.+_-]{1,64}", version):
         raise ValueError("invalid client version")
     files = {name: read(ROOT / name, 1024**2) for name in INCLUDE}
+    # The source guides also link to tests and legacy input specifications.
+    # Point these to the exact revision instead of shipping the checkout.
+    blob = f"https://github.com/bioinfo-truth/fast-transfer/blob/{rev}/".encode()
+    for name, data in files.items():
+        if name.startswith("docs/") and name.endswith(".md"):
+            files[name] = (data.replace(b"](../tests/", b"](" + blob + b"tests/")
+                           .replace(b"](../fast_transfer/", b"](" + blob + b"fast_transfer/")
+                           .replace(b"](mvp-input-contract.md)", b"](" + blob + b"docs/mvp-input-contract.md)")
+                           .replace(b"./dist/fast-transfer", b"./ft"))
     files["ft"] = native
     files["notices/Python-LICENSE.txt"] = read(args.python_license, 1024**2)
     files["notices/PyInstaller-COPYING.txt"] = read(args.pyinstaller_license, 1024**2)

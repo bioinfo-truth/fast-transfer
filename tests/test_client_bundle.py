@@ -4,6 +4,8 @@ import io
 import json
 import os
 from pathlib import Path
+import posixpath
+import re
 import runpy
 import tarfile
 import tempfile
@@ -65,6 +67,18 @@ class ClientBundle(unittest.TestCase):
         checked = {name: sha for sha, name in (line.split("  ") for line in files["SHA256SUMS"].decode().splitlines())}
         self.assertEqual(checked, {key: hashlib.sha256(val).hexdigest() for key, val in files.items()
                                    if key != "SHA256SUMS"})
+
+    def test_offline_docs_resolve_links_and_point_to_the_shipped_program(self):
+        _, files = SCRIPT["collect"](self.args, REV)
+        self.assertIn(f"/blob/{REV}/tests/".encode(), files["docs/local-ranges.md"])
+        for name, data in files.items():
+            if not name.endswith(".md"):
+                continue
+            self.assertNotIn(b"./dist/fast-transfer", data)
+            for link in re.findall(r"\]\(([^)]+)\)", data.decode()):
+                if not link.startswith(("https:", "http:", "#")):
+                    target = posixpath.normpath(posixpath.join(posixpath.dirname(name), link.split("#")[0]))
+                    self.assertIn(target, files, f"{name} links to missing {target}")
 
     def test_arm64_does_not_replace_existing_output(self):
         self.header(183)
