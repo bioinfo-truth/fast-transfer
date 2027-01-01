@@ -1,6 +1,6 @@
 # 第一次在服务器上使用 fast-transfer
 
-在 Linux x86_64 上可使用[自带运行时的单文件程序](native-client.md)。使用 Python 版本需要 Linux 和 Python 3.10 以上版本。下文把可执行文件称为 `./ft`。两种版本都可以完全离线试用。
+在 Linux x86_64 或 ARM64 上可使用[自带运行时的单文件程序](native-client.md)。使用 Python 版本需要 Linux 和 Python 3.10 以上版本。下文把可执行文件称为 `./ft`。两种版本都可以完全离线试用。
 
 ## 一条命令完成第一次核验
 

@@ -160,7 +160,7 @@ class Deployment(unittest.TestCase):
             b"\x7fELF\x01\x01\x01" + bytes(9) + b"\x02\x00>\x00",
         ):
             artifact.write_bytes(header)
-            self.assertIn("x86_64", self.apply(artifact, code=2))
+            self.assertIn("x86_64 or ARM64", self.apply(artifact, code=2))
         self.assertFalse(self.log.exists())
 
     def test_install_repeat_upgrade_and_explicit_rollback(self):

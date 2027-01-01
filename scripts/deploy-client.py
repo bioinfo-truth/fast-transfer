@@ -100,7 +100,7 @@ def main(argv=None):
                 first = stream.read(64)
                 kind = package_kind(first)
                 if not kind:
-                    parser.error("expected a Linux x86_64 ELF client or Python zipapp")
+                    parser.error("expected a Linux x86_64 or ARM64 ELF client or Python zipapp")
                 data = first + stream.read()
         except OSError:
             parser.error("cannot read --client, check the local file path and permissions")
