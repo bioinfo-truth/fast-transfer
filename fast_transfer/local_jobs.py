@@ -255,7 +255,7 @@ class Job:
             stage.unlink(missing_ok=True)
         row.update(active=None, current_bytes=0)
 
-    def execute(self, action, observe=None):
+    def execute(self, action, observe=None, *, started=None):
         allowed = {
             "run": ("ready",),
             "resume": ("paused", "running", "pausing"),
@@ -268,6 +268,8 @@ class Job:
                 self.discard_active(row)
                 row["state"] = "running"
                 save(self.path, row)
+            if started is not None:
+                started()
             for index, entry in enumerate(self.entries):
                 with self.locked() as row:
                     if row["state"] != "running":
@@ -371,65 +373,3 @@ class Job:
         finally:
             stage.unlink(missing_ok=True)
         return {key: result[key] for key in ("sha256", "md5")}
-
-
-def add_parser(sub, common):
-    parser = sub.add_parser("local", parents=[common], help="manage a local manifest job")
-    commands = parser.add_subparsers(dest="action", required=True)
-    submit_cmd = commands.add_parser("submit", parents=[common], help="validate and save offline")
-    submit_cmd.add_argument("manifest", type=Path, metavar="MANIFEST")
-    submit_cmd.add_argument("-o", "--output-dir", type=Path, required=True, metavar="DIR")
-    submit_cmd.add_argument("--max-file-bytes", type=int, default=1024**3)
-    submit_cmd.add_argument("--timeout", type=int, default=1800, help="seconds per file")
-    for name, hint in [
-        ("run", "start a ready job in the foreground"),
-        ("status", "read one snapshot without network access"),
-        ("pause", "request a stop at the next checkpoint"),
-        ("resume", "run a paused or interrupted job"),
-        ("retry", "recheck results and fetch missing files"),
-        ("cancel", "stop and keep verified files"),
-    ]:
-        cmd = commands.add_parser(name, parents=[common], help=hint)
-        cmd.add_argument("output_dir", type=Path, metavar="DIR")
-
-
-def command(args, display, size):
-    action = args.action
-    if action == "submit":
-        row = submit(args.output_dir, args.manifest, args.max_file_bytes, args.timeout)
-    else:
-        job = Job(args.output_dir)
-        if action in ("status", "pause", "cancel"):
-            row = job.control(action)
-        else:
-
-            def render(entry, n, index, checking):
-                verb = "Checking" if checking else "Downloading"
-                label = f"{verb}  {index + 1}/{len(job.entries)}  {entry['name']}"
-                display.frame(
-                    [
-                        display.title(label[: display.width - 22]),
-                        "   " + display.bar(n, entry["size"], display.width - 6),
-                        f"   {size(n)} / {size(entry['size'])}   {100 * n // entry['size']}%",
-                    ]
-                )
-
-            row = job.execute(action, render if display.live else None)
-    if display.json:
-        print(json.dumps(row), flush=True)
-    else:
-        done, total = row["completed"], row["total"]
-        lines = [
-            display.title("Local  /  " + row["state"].upper()),
-            f"   {done}/{total} verified    {size(row['verified_bytes'])} / {size(row['total_bytes'])}",
-            "   " + display.bar(row["verified_bytes"], row["total_bytes"], display.width - 6),
-        ]
-        for item in row["files"]:
-            if item["index"] == row["active"]:
-                lines.append(
-                    f"   {item['name']}    {size(row['current_bytes'])} / {size(item['size'])}"
-                )
-            if "reason" in item:
-                lines.append(f"   {item['name']}    {item['reason']}")
-        display.frame(lines)
-    return 2 if action in ("run", "resume", "retry") and row["state"] != "complete" else 0

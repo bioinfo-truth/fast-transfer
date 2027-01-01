@@ -4,6 +4,7 @@ from contextlib import redirect_stdout
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -22,6 +23,9 @@ class LocalJobs(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        env = patch.dict(os.environ, XDG_STATE_HOME=str(self.root / "registry"))
+        env.start()
+        self.addCleanup(env.stop)
         self.output = self.root / "batch"
         self.manifest = self.root / "input.json"
         source = json.loads((ROOT / "examples/ncbi-ecoli-protein/manifest.json").read_bytes())[
@@ -233,3 +237,183 @@ local_jobs.Job(Path(sys.argv[2])).execute("run")
         self.assertEqual(row, cmd("status", self.output))
         self.assertEqual(cmd("pause", self.output)["state"], "paused")
         self.assertEqual(cmd("cancel", self.output)["state"], "cancelled")
+
+    def local(self, *args, code=0):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            status = cli.main(["local", *map(str, args), "--json"])
+        self.assertEqual(status, code, out.getvalue())
+        self.assertNotIn(str(self.root), out.getvalue())
+        self.assertNotIn("https://", out.getvalue())
+        return json.loads(out.getvalue())
+
+    def test_index_lookup_and_controls_keep_jobs_separate(self):
+        self.assertEqual(self.local("list")["jobs"], [])
+        self.assertFalse((self.root / "registry").exists())
+        a = self.invoke("submit")
+        b = self.local("submit", self.manifest, "-o", self.root / "other")
+        self.assertNotEqual(a["job_id"], b["job_id"])
+        self.assertEqual(self.local("status", "@" + a["job_id"][:8]), a)
+        self.local("pause", "@" + b["job_id"])
+        rows = self.local("list", "--watch")["jobs"]
+        self.assertEqual(
+            {r["job_id"]: r["state"] for r in rows}, {a["job_id"]: "ready", b["job_id"]: "paused"}
+        )
+        self.assertFalse(self.calls)
+        self.assertEqual(self.local("run", "@" + a["job_id"][:12])["state"], "complete")
+        self.assertEqual(self.local("status", "@" + b["job_id"])["state"], "paused")
+        self.assertEqual(self.local("status", "@dead", code=2)["reason"], "invalid_job_id")
+
+    def test_id_does_not_follow_reused_directory_and_can_register_move(self):
+        job = self.invoke("submit")
+        moved = self.root / "moved"
+        self.output.rename(moved)
+        replacement = self.invoke("submit")
+        handle = "@" + job["job_id"][:12]
+        self.assertEqual(self.local("cancel", handle, code=2)["reason"], "job_identity_changed")
+        self.assertEqual(self.invoke("status"), replacement)
+        self.assertCountEqual(
+            [r["state"] for r in self.local("list")["jobs"]], ["unavailable", "ready"]
+        )
+        self.assertEqual(self.local("register", moved), job)
+        self.assertEqual(self.local("status", handle), job)
+        self.assertFalse(self.calls)
+
+    def test_ambiguous_prefix_and_bad_registry_entry_fail_closed(self):
+        job = self.invoke("submit")
+        key = job["job_id"]
+        index = self.root / "registry/fast-transfer/local-jobs"
+        other = key[:-1] + ("0" if key[-1] != "0" else "1")
+        (index / (other + ".json")).symlink_to(self.manifest)
+        self.assertEqual(self.local("run", "@" + key[:12], code=2)["reason"], "ambiguous_job_id")
+        self.assertEqual(self.local("status", "@" + key), job)
+        self.assertCountEqual(
+            [r["state"] for r in self.local("list")["jobs"]], ["ready", "unavailable"]
+        )
+        self.assertFalse(self.calls)
+
+    def test_index_failure_preserves_directory_workflow(self):
+        index = self.root / "registry/fast-transfer/local-jobs"
+        index.mkdir(parents=True)
+        index.chmod(0o755)
+        row = self.invoke("submit")
+        self.assertEqual(row.pop("warning"), "registration_failed")
+        self.assertEqual(self.invoke("status"), row)
+        self.assertFalse(list(index.iterdir()))
+        index.chmod(0o700)
+        self.assertEqual(self.local("register", self.output), row)
+        self.assertEqual(len(self.local("list")["jobs"]), 1)
+
+    def test_monitor_only_emits_changes_and_exits_on_terminal_snapshot(self):
+        from fast_transfer.local_control import monitor
+
+        samples = [{"state": "running", "current_bytes": n} for n in (1, 1, 5)]
+        samples.append({"state": "complete"})
+        emitted = []
+        with patch("fast_transfer.local_control.time.sleep") as sleep:
+            monitor(iter(samples).__next__, emitted.append, True, 2)
+        self.assertEqual(emitted, [samples[0], samples[2], samples[3]])
+        self.assertEqual(sleep.call_count, 3)
+        self.assertEqual(
+            self.local("list", "--watch", "--interval", "0", code=2)["reason"],
+            "invalid_watch_interval",
+        )
+
+    def test_packaged_background_worker_persists_after_command_and_respects_lock(self):
+        from fast_transfer.local_jobs import directory, acquire
+
+        tool = self.root / "ft"
+        subprocess.run(
+            [sys.executable, "-ISB", str(ROOT / "scripts/build-client.py"), "--output", str(tool)],
+            cwd=self.root,
+            check=True,
+            capture_output=True,
+        )
+        row = self.invoke("submit")
+        handle = "@" + row["job_id"][:12]
+        # Real subprocess and real hashes. All inputs are already local.
+        for name, data in self.data.items():
+            path = self.output / name
+            path.write_bytes(data)
+            path.chmod(0o600)
+
+        def cmd(*args, code=0):
+            done = subprocess.run(
+                [tool, "--json", "local", *args], cwd=self.root, capture_output=True, timeout=10
+            )
+            self.assertEqual(done.returncode, code, (done.stdout, done.stderr))
+            self.assertEqual(done.stderr, b"")
+            return [json.loads(line) for line in done.stdout.splitlines()]
+
+        with directory(self.output / ".ft/parts") as fd:
+            self.assertTrue(acquire(fd))
+            self.assertEqual(cmd("run", handle, "-b", code=2)[0]["reason"], "job_busy")
+        self.assertEqual(cmd("status", handle)[0]["state"], "ready")
+        started = cmd("run", handle, "--background")[0]
+        self.assertEqual(
+            started, dict(schema_version=1, job_id=row["job_id"], state="started", background=True)
+        )
+        final = cmd("status", handle, "--watch", "--interval", "1")[-1]
+        self.assertEqual((final["state"], final["completed"]), ("complete", 2))
+        self.assertEqual(cmd("run", handle, "-b", code=2)[0]["reason"], "invalid_job_transition")
+        self.assertFalse(self.calls)
+
+    def test_detached_worker_can_be_paused_after_launcher_exits(self):
+        # Only the source transport is replaced in this temporary checkout.
+        # The first GET cannot finish until the launching process has exited.
+        import shutil
+
+        src = self.root / "src"
+        src.mkdir()
+        shutil.copytree(
+            ROOT / "fast_transfer",
+            src / "fast_transfer",
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+        gate = self.root / "release"
+        with (src / "fast_transfer/download.py").open("a") as module:
+            module.write("""
+import io
+from email.message import Message
+from types import SimpleNamespace
+class Synthetic(io.BytesIO):
+    headers=Message()
+    def getheader(self, name, default=None):
+        return default
+
+def open_public(url, deadline):
+    gate=Path(__file__).resolve().parents[2]/"release"
+    end=time.monotonic()+10
+    while not gate.exists():
+        if time.monotonic()>end:
+            raise TimeoutError()
+        time.sleep(0.02)
+    reply=Synthetic(b"first" if url.endswith("a.bin") else b"other")
+    return reply,SimpleNamespace(sock=None,close=lambda:None),0
+""")
+        row = self.invoke("submit")
+        handle = "@" + row["job_id"][:12]
+
+        def cmd(*args, code=0):
+            main = "import sys;sys.path.insert(0,'.');from fast_transfer.cli import main;sys.exit(main())"
+            proc = subprocess.run(
+                [sys.executable, "-ISB", "-c", main, "local", *args, "--json"],
+                cwd=src,
+                capture_output=True,
+                timeout=15,
+            )
+            self.assertEqual(proc.returncode, code, proc.stdout)
+            return json.loads(proc.stdout.splitlines()[-1])
+
+        try:
+            self.assertEqual(cmd("run", handle, "-b")["state"], "started")
+            self.assertEqual(cmd("list")["jobs"][0]["state"], "running")
+            self.assertEqual(cmd("resume", handle, "-b", code=2)["reason"], "job_busy")
+            self.assertEqual(cmd("pause", handle)["state"], "pausing")
+        finally:
+            gate.touch()
+        self.assertEqual(cmd("status", handle, "--watch", "--interval", "1")["state"], "paused")
+        self.assertEqual(cmd("resume", handle, "-b")["state"], "started")
+        self.assertEqual(cmd("status", handle, "--watch", "--interval", "1")["state"], "complete")
+        for name, data in self.data.items():
+            self.assertEqual((self.output / name).read_bytes(), data)

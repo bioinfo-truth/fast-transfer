@@ -9,7 +9,7 @@ import ssl
 import sys
 import time
 
-from . import client, local_jobs
+from . import client, local_control
 from .download import download_batch
 from .intake import InputProblem, assess, load_manifest
 from .space import BackendNeeds, DiskProbe, preflight_workspace
@@ -194,7 +194,7 @@ def parser():
                                 epilog='Start offline with fast-transfer demo')
     p.add_argument('--version', action='version', version='%(prog)s ' + VERSION)
     sub = p.add_subparsers(dest='command')
-    local_jobs.add_parser(sub, common)
+    local_control.add_parser(sub, common)
     sub.add_parser('demo', parents=[common], help='preview a simulated order offline')
     doctor = sub.add_parser('doctor', parents=[common], help='check local download prerequisites offline')
     doctor.add_argument('directory', type=Path, nargs='?', default=Path.cwd(),
@@ -229,7 +229,7 @@ def parser():
 
 def run(args, display):
     if args.command == 'local':
-        return local_jobs.command(args, display, size)
+        return local_control.command(args, display, size)
     if args.command == 'tui':
         from . import tui
         return tui.run(args, display, size)
