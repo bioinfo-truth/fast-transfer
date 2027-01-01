@@ -115,6 +115,10 @@ def check_spec(spec):
         all(e["size"] <= spec["max_file_bytes"] for e in entries),
         "file_budget_exceeded",
     )
+    if "transfer" in spec:
+        from .local_routes import validate
+
+        validate(spec["transfer"], entries)
     return entries
 
 
@@ -122,7 +126,9 @@ def submit(root, manifest, limit, timeout):
     return submit_manifest(root, local_manifest(manifest), limit, timeout)
 
 
-def submit_manifest(root, manifest, limit, timeout, *, provenance=None, metadata=None):
+def submit_manifest(
+    root, manifest, limit, timeout, *, provenance=None, metadata=None, transfer=None
+):
     spec = dict(
         version=1,
         nonce=secrets.token_hex(16),
@@ -130,6 +136,8 @@ def submit_manifest(root, manifest, limit, timeout, *, provenance=None, metadata
         max_file_bytes=limit,
         timeout=timeout,
     )
+    if transfer is not None:
+        spec["transfer"] = transfer
     if provenance:
         spec["provenance"] = provenance
     entries = check_spec(spec)
@@ -191,6 +199,9 @@ def view(entries, state):
                 **(result or {}),
             )
         )
+        stats = state.get("transfers", {}).get(str(i))
+        if stats and phase == "verified":
+            rows[-1]["transfer"] = stats
     verified = [r for r in rows if r["phase"] == "verified"]
     return dict(
         schema_version=1,
@@ -286,6 +297,22 @@ class Job:
                 require(isinstance(previous, list) and len(previous) == len(self.entries))
                 self.validate_receipts(previous, success_only=True)
             self.validate_receipts(row["results"])
+            stats = row.get("transfers", {})
+            require(isinstance(stats, dict) and len(stats) <= len(self.entries))
+            for key, item in stats.items():
+                require(
+                    re.fullmatch("[0-9]{1,5}", key)
+                    and int(key) < len(self.entries)
+                    and isinstance(item, dict)
+                    and item.keys() == {"route", "attempts", "elapsed_ms", "resumed_bytes"}
+                    and item["route"] in ("primary", "mirror-1", "mirror-2", "mirror-3")
+                    and all(
+                        type(item[k]) is int and item[k] >= 0
+                        for k in ("attempts", "elapsed_ms", "resumed_bytes")
+                    )
+                    and 1 <= item["attempts"] <= 6
+                    and item["resumed_bytes"] <= self.entries[int(key)]["size"]
+                )
             if row["state"] == "complete":
                 require(all(r and "sha256" in r for r in row["results"]))
             yield row
@@ -331,6 +358,10 @@ class Job:
                 require(action == "cancel" and state != "complete", "job_not_cancellable")
                 if idle:
                     self.discard_active(row)
+                if idle and "transfer" in self.spec:
+                    from .segments import clear
+
+                    clear(self)
                 row["state"] = "cancelled" if idle else "cancelling"
             save(self.path, row)
             return view(self.entries, row)
@@ -338,8 +369,11 @@ class Job:
     def discard_active(self, row):
         # Only our private work directory can contain disposable partials.
         if row["active"] is not None:
-            stage = self.parts / self.entries[row["active"]]["name"]
-            stage.unlink(missing_ok=True)
+            from .segments import recover
+
+            entry = self.entries[row["active"]]
+            if not recover(self, entry, keep=True):
+                (self.parts / entry["name"]).unlink(missing_ok=True)
         row.update(active=None, current_bytes=0)
 
     def execute(self, action, observe=None, *, started=None):
@@ -367,8 +401,11 @@ class Job:
                 with self.locked(worker=True) as row:
                     if row["state"] != "running":
                         break
+                    from .segments import recover
+
+                    resumable = "transfer" in self.spec and recover(self, entry, keep=True)
                     require(
-                        not os.path.lexists(self.parts / entry["name"]),
+                        resumable or not os.path.lexists(self.parts / entry["name"]),
                         "local_stage_conflict",
                     )
                     previous = row["receipts"][index]
@@ -378,6 +415,7 @@ class Job:
                         checking=os.path.lexists(self.root / entry["name"]),
                     )
                     self.checkpoint(row)
+                self.last_transfer = None
                 try:
                     result = self.fetch(entry, previous, observe)
                 except StopRequested:
@@ -390,11 +428,17 @@ class Job:
                     row["results"][index] = result
                     if "sha256" in result:
                         row["receipts"][index] = None
+                        if self.last_transfer:
+                            row.setdefault("transfers", {})[str(index)] = self.last_transfer
                     row.update(active=None, current_bytes=0)
                     self.checkpoint(row)
             with self.locked(worker=True) as row:
                 self.discard_active(row)
                 count = sum(bool(r and "sha256" in r) for r in row["results"])
+                if row["state"] == "cancelling" and "transfer" in self.spec:
+                    from .segments import clear
+
+                    clear(self)
                 if row["state"] in ("pausing", "cancelling"):
                     row["state"] = "paused" if row["state"] == "pausing" else "cancelled"
                 elif count == len(self.entries):
@@ -409,10 +453,10 @@ class Job:
         stage = self.parts / entry["name"]
         last = None
 
-        def progress(n):
+        def progress(n, *, force=False):
             nonlocal last
             now = time.monotonic()
-            if last is not None and now - last < 0.5 and n < entry["size"]:
+            if not force and last is not None and now - last < 0.5 and n < entry["size"]:
                 return
             with self.locked(worker=True) as row:
                 if row["state"] != "running":
@@ -460,14 +504,19 @@ class Job:
                     "local_file_conflict",
                 )
             return result
-        result = download_verified(
-            entry,
-            stage,
-            self.spec["max_file_bytes"],
-            timeout=self.spec["timeout"],
-            progress=progress,
-            local_only=self.spec["manifest"]["schema_version"] == 2,
-        )
+        if "transfer" in self.spec:
+            from .local_routes import transfer
+
+            result, self.last_transfer = transfer(self, entry, stage, progress)
+        else:
+            result = download_verified(
+                entry,
+                stage,
+                self.spec["max_file_bytes"],
+                timeout=self.spec["timeout"],
+                progress=progress,
+                local_only=self.spec["manifest"]["schema_version"] == 2,
+            )
         try:
             with self.locked(worker=True) as row:
                 if row["state"] != "running":
@@ -480,5 +529,8 @@ class Job:
                 with directory(self.root) as fd:
                     os.fsync(fd)
         finally:
-            stage.unlink(missing_ok=True)
+            from .segments import recover
+
+            if not recover(self, entry):
+                stage.unlink(missing_ok=True)
         return {key: result[key] for key in ("sha256", "md5")}

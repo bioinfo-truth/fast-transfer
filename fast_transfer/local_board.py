@@ -23,7 +23,7 @@ HINTS = {
     "ready": "Saved locally. Nothing started yet.",
     "running": "Quit leaves the worker running.",
     "pausing": "Waiting for a checkpoint.",
-    "paused": "Resume restarts the unfinished file.",
+    "paused": "Resume checks saved progress.",
     "interrupted": "Worker stopped. Resume to continue.",
     "cancelling": "Waiting for the worker to stop.",
     "cancel_pending": "Confirm cancel to finish stopping.",

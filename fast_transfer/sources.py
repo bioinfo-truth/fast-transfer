@@ -11,7 +11,7 @@ import sys
 import tempfile
 from urllib.parse import unquote
 
-from . import ena, local_catalog, local_control
+from . import ena, local_catalog, local_control, local_routes
 from .intake import InputProblem, load_manifest, public_url, safe_name
 from .local_jobs import Job, LOCAL_BYTES, assess_local, digest, local_manifest, submit_manifest
 from .local_report import _cell
@@ -349,6 +349,7 @@ def add_parser(sub, common):
             )
             cmd.add_argument("--max-file-bytes", type=int)
             cmd.add_argument("--timeout", type=int, help="seconds per file")
+            local_routes.add_options(cmd)
             cmd.add_argument("--config", type=Path, help="local JSON transfer policy")
             cmd.add_argument(
                 "--yes",
@@ -379,6 +380,7 @@ def command(args, display, size):
         problem = InputProblem("plan_requires_review", "manual_review")
         problem.intake_report = dict(issues=plan["issues"], planned_files=plan["total"])
         raise problem
+    transfer = local_routes.configuration(args, plan["manifest"]["files"])
     config = policy(args.config)
     _allow(args, plan, display, size, config)
     origin = {
@@ -391,6 +393,7 @@ def command(args, display, size):
         plan["manifest"],
         args.max_file_bytes if args.max_file_bytes is not None else config["max_file_bytes"],
         args.timeout if args.timeout is not None else config["timeout"],
+        transfer=transfer,
         provenance=origin,
         metadata=plan["records"] if plan["kind"] == "ena" else None,
     )

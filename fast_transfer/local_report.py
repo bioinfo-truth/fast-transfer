@@ -141,6 +141,8 @@ def _result(job, snapshot, checks=None):
             phase=result["phase"],
             **source_metadata(entry),
         )
+        if "transfer" in saved:
+            row["transfer"] = saved["transfer"]
         if "reason" in saved:
             row["recorded_reason"] = saved["reason"]
         for key in ("md5", "sha256", "reason", "mismatch"):
@@ -210,14 +212,33 @@ def _cell(value):
 def _tsv(data):
     stream = io.StringIO()
     writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
-    summary = ("schema_version", "job_id", "mode", "generated_at", "recorded_state", "state",
-               "manifest_sha256")
+    summary = (
+        "schema_version",
+        "job_id",
+        "mode",
+        "generated_at",
+        "recorded_state",
+        "state",
+        "manifest_sha256",
+    )
     origin = ("kind", "accession", "retrieved_at")
     columns = (
-        "index", "name", "path", "size", "source_version", "checksum_origin",
-        "source_md5", "source_sha256",
+        "index",
+        "name",
+        "path",
+        "size",
+        "source_version",
+        "checksum_origin",
+        "source_md5",
+        "source_sha256",
         *FILE_METADATA,
-        "recorded_phase", "recorded_reason", "phase", "reason", "mismatch", "md5", "sha256",
+        "recorded_phase",
+        "recorded_reason",
+        "phase",
+        "reason",
+        "mismatch",
+        "md5",
+        "sha256",
     )
     writer.writerow(summary + origin + columns)
     header = [data[k] for k in summary] + [_cell(data["provenance"].get(k, "")) for k in origin]
@@ -253,10 +274,15 @@ def add_parser(commands, common):
         ("verify", "recheck local files offline without changing the job"),
         ("report", "show the last recorded results without rechecking files"),
     ]:
-        parser = commands.add_parser(action, parents=[common], help=help_text, description=help_text)
+        parser = commands.add_parser(
+            action, parents=[common], help=help_text, description=help_text
+        )
         parser.add_argument("handle", metavar="DIR|@ID")
         parser.add_argument(
-            "-o", "--output", type=Path, metavar="FILE",
+            "-o",
+            "--output",
+            type=Path,
+            metavar="FILE",
             help="write a new private report (.tsv selects TSV, otherwise JSON)",
         )
         parser.add_argument("--format", choices=("json", "tsv"), help="file or stdout format")
@@ -311,11 +337,15 @@ def command(args, display, size):
                 lines.append(f"   {row['name']}    {row['reason']}    {detail}".rstrip())
         reasons = {row.get("reason") for row in data["files"]}
         if "unsafe_local_job" in reasons or "unsafe_local_file" in reasons:
-            lines.append("   Check ownership and permissions. Use private regular files without extra links.")
+            lines.append(
+                "   Check ownership and permissions. Use private regular files without extra links."
+            )
         if "local_file_conflict" in reasons:
             lines.append("   Review conflicts and move aside incorrect files before retrying.")
         if fresh and data["failed"] and data["recorded_state"] in ("complete", "partial", "failed"):
-            lines.append(f"   To fetch missing files with network access, use {display.program} local retry DIR")
+            lines.append(
+                f"   To fetch missing files with network access, use {display.program} local retry DIR"
+            )
         if args.output:
             lines.append(f"   Saved {fmt.upper()}    {_text(args.output)}")
         display.frame(lines)

@@ -16,7 +16,7 @@ from .space import (BackendNeeds, SpaceGuard, SpaceProblem, RESERVE,
                     SOURCE_OVERHEAD, preflight_workspace)
 
 
-def download_verified(entry, path, max_bytes, reserve=RESERVE, timeout=300, space_guard=None, *, progress=None, local_only=False):
+def download_verified(entry, path, max_bytes, reserve=RESERVE, timeout=300, space_guard=None, *, progress=None, local_only=False, transport_url=None):
     if local_only:
         report = assess({'schema_version': 2, 'scope': 'local', 'files': [entry]}, local_only=True)
         if report['status'] != 'accepted':
@@ -36,7 +36,7 @@ def download_verified(entry, path, max_bytes, reserve=RESERVE, timeout=300, spac
     response = connection = None
     created = False
     try:
-        response, connection, hops = open_public(entry['url'], deadline)
+        response, connection, hops = open_public(transport_url or entry['url'], deadline)
         lengths = response.headers.get_all('Content-Length', [])
         if lengths and (len(lengths) != 1 or len(lengths[0]) > 20
                         or not lengths[0].isascii() or not lengths[0].isdigit()):

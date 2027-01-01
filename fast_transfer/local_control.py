@@ -124,25 +124,24 @@ def background(job, action):
     reader, writer = os.pipe()
     try:
         try:
+            frozen = getattr(sys, "frozen", False)
+            launcher = (
+                [sys.executable, "__ft_worker"]
+                if frozen
+                else [sys.executable or "/proc/self/exe", "-ISB", "-c", program, source]
+            )
             proc = subprocess.Popen(
-                [
-                    sys.executable or "/proc/self/exe",
-                    "-ISB",
-                    "-c",
-                    program,
-                    source,
-                    str(job.root.absolute()),
-                    job.id,
-                    action,
-                    str(writer),
-                ],
+                [*launcher, str(job.root.absolute()), job.id, action, str(writer)],
                 start_new_session=True,
                 pass_fds=(writer,),
                 cwd="/",
                 env={
-                    k: os.environ[k]
-                    for k in ("PATH", "HOME", "LANG", "SSL_CERT_DIR", "SSL_CERT_FILE")
-                    if k in os.environ
+                    "PYINSTALLER_RESET_ENVIRONMENT": "1",
+                    **{
+                        k: os.environ[k]
+                        for k in ("PATH", "HOME", "LANG", "TMPDIR", "SSL_CERT_DIR", "SSL_CERT_FILE")
+                        if k in os.environ
+                    },
                 },
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
@@ -234,6 +233,7 @@ def add_parser(sub, common):
     parser = sub.add_parser("local", parents=[common], help="manage a local manifest job")
     commands = parser.add_subparsers(dest="action", required=True)
     from . import local_board, local_report
+
     local_board.add_parser(commands, common)
     local_report.add_parser(commands, common)
     submit_cmd = commands.add_parser("submit", parents=[common], help="validate and save offline")
@@ -259,7 +259,10 @@ def add_parser(sub, common):
             watch_options(cmd)
         if name == "cancel":
             cmd.add_argument(
-                "--yes", "-y", action="store_true", help="skip confirmation (prompt only on an interactive non-JSON terminal)"
+                "--yes",
+                "-y",
+                action="store_true",
+                help="skip confirmation (prompt only on an interactive non-JSON terminal)",
             )
         if name in ("run", "resume", "retry"):
             cmd.add_argument(
@@ -274,9 +277,11 @@ def command(args, display, size):
     action = args.action
     if action in ("verify", "report"):
         from . import local_report
+
         return local_report.command(args, display, size)
     if action == "tui":
         from . import local_board
+
         return local_board.command(args, display, size)
     if action in ("list", "status"):
         require(1 <= args.interval <= 86400, "invalid_watch_interval")
@@ -326,7 +331,6 @@ def command(args, display, size):
                 print(f"   Watch  {display.program} local status @{job.id[:12]} --watch")
             return 0
         else:
-
             return foreground(job, action, display, size)
     show_job(row, display, size)
     return 0
