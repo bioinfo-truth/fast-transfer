@@ -232,6 +232,8 @@ def parser():
     p.add_argument('--version', action='store_true', help='show the client version and exit')
     sub = p.add_subparsers(dest='command')
     local_control.add_parser(sub, common)
+    from . import local_mcp
+    local_mcp.add_parser(sub, common)
     sub.add_parser('demo', parents=[common], help='preview a simulated order offline')
     doctor = sub.add_parser('doctor', parents=[common], help='check local download prerequisites offline')
     doctor.add_argument('directory', type=Path, nargs='?', default=Path.cwd(),
@@ -265,6 +267,9 @@ def parser():
 
 
 def run(args, display):
+    if args.command == 'mcp':
+        from . import local_mcp
+        return local_mcp.command(args, display, size)
     if args.command == 'local':
         return local_control.command(args, display, size)
     if args.command == 'tui':
@@ -352,7 +357,8 @@ def main(argv=None):
         print('    Public data transfers\n')
         for name, label in [('tui', 'Monitor orders  /  try tui --demo'),
                             ('demo', 'Preview transfer stages offline'), ('doctor', 'Test local setup'),
-                            ('local', 'Manage local jobs  /  try local --help'),
+                            ('local', 'Manage local jobs  /  try local tui --once'),
+                            ('mcp', 'Serve local task tools over stdio'),
                             ('check', 'Review a manifest'), ('download', 'Fetch and verify local files'),
                             ('submit', 'Queue an order'), ('status', 'Watch confirmed parts')]:
             print('    ' + display.paint(f'{name:<12}') + label)

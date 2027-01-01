@@ -233,6 +233,9 @@ def watch_options(parser):
 def add_parser(sub, common):
     parser = sub.add_parser("local", parents=[common], help="manage a local manifest job")
     commands = parser.add_subparsers(dest="action", required=True)
+    from . import local_board, local_report
+    local_board.add_parser(commands, common)
+    local_report.add_parser(commands, common)
     submit_cmd = commands.add_parser("submit", parents=[common], help="validate and save offline")
     submit_cmd.add_argument("manifest", type=Path, metavar="MANIFEST")
     submit_cmd.add_argument("-o", "--output-dir", type=Path, required=True, metavar="DIR")
@@ -269,6 +272,12 @@ def add_parser(sub, common):
 
 def command(args, display, size):
     action = args.action
+    if action in ("verify", "report"):
+        from . import local_report
+        return local_report.command(args, display, size)
+    if action == "tui":
+        from . import local_board
+        return local_board.command(args, display, size)
     if action in ("list", "status"):
         require(1 <= args.interval <= 86400, "invalid_watch_interval")
         if action == "list":
@@ -350,6 +359,7 @@ def show_job(row, display, size):
             )
         handle = "DIR" if row.get("warning") else "@" + row["job_id"][:12]
         commands = {
+            "complete": ("Review recorded results", f"report {handle}"),
             "ready": ("Saved offline. Download has not started.", f"run {handle} -b"),
             "running": ("In progress", f"status {handle} --watch"),
             "paused": ("Paused", f"resume {handle} -b"),
