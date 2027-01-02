@@ -2,6 +2,8 @@
 
 适用：本人当前单账号、单worker、公开HTTPS数据、固定版本官方SDK/API上传、境内原生分享。当前实测包括902,395字节蛋白和834,262,758字节基因组＋7,187字节报告，两个任务均收到本人下载成功反馈；具体限制以已审核Task设置为准，不承诺任意规模或固定跨境速度。本手册不启动收费/淘宝/网站，也不依赖项目号解析。
 
+同一磁盘预算下的调度器使用同一个私有 `--tasks-dir`。出现 `task_worker_busy` 时保留当前订单，等正在执行的工作进程退出后再核对原订单状态。见[同一任务目录的磁盘预算](mvp-task-entry.md#同一任务目录的磁盘预算)。
+
 ## 1. 录单与审核
 
 每单在私有队列登记：订单引用、收到时间、官方数据记录/版本、文件范围与格式、manifest位置/摘要、总字节、Task ID、状态、实际阶段耗时、人工介入说明、交付收据摘要和保留约定。客户身份/联系方式与公开仓库分开保管。预计完成时间可填“待测”；报价未约定则保持空白，不用历史单文件速度作SLO。不要把这些业务字段塞入严格白名单manifest。
@@ -88,6 +90,12 @@ cloud_verified才是此文件真实核验完成，test_cloud_verified不得交�
 
 重试参数三者互斥：readback-only、inspect-commit-proof、retry-unknown-part-once。不存在“所有错误自动循环重试”。每次失败记录时间、固定原因码、是否有未知意图、原进程是否终态及人工决策。
 
+### 合并后只读恢复
+
+已确认合并的文件使用原任务参数续跑或添加 `--readback-only`，两种方式都只发 GET。仍须提供已核准的任务、账户、授权文件和固定 SDK 参数。恢复时验证账户身份、原目录、目标路径、对象 ID 和大小，完整回读并比对 MD5、SHA-256 和字节数。合并回执中的原生元数据 MD5 不作为内容校验依据。合并已占用网盘容量，回读无需再次预留相同容量，也不会申请新的上传分片缓冲。合并结果未知时只能凭原对象定位信息使用 `--inspect-commit-proof` 核查。
+
+目录、预创建会话、所需分片和合并回执须与原任务及文件匹配。出现 `task_upload_state_invalid` 时保留本地文件和任务数据库，核对原始记录，禁止补造回执或重建上传会话。服务端未要求上传的分片不需要回执。未合并文件的续传和获准的一次分片重试仍须复查写入额度、分片限制及内存预算。
+
 ## 6. 逐文件空间复用与最小交接
 
 一个文件真实cloud_verified且无未知后，可显式清理**该文件本地载荷**：
@@ -105,6 +113,21 @@ ft_run task_handoff --tasks-dir "$ft_tasks" "$ft_job" --output /PRIVATE/new-hand
 ```
 
 导出文件必须不存在。仅经私有渠道传交接JSON及其SHA256到国内，不传认证文件或uploadid。国内在已审核仓库运行delivery check，校验发送方可信摘要和账号，再按清单逐文件用既有原生登录执行meta，核对path/fs_id/大小。MD5必须如实记录：v1要求与内容摘要一致；v2的native_md5与handoff完整回读内容摘要分开，见[私有交付](private-delivery.md)，不得把差异写成匹配。
+
+### 清理和交付前复核上传回执
+
+M1 候选版本在当前服务器用合成任务复现了五个缺口。回读对象编号与合并回执冲突时，旧版仍允许删除本地文件。分片回执缺失或账户变化时仍可导出交付清单。合并回执缺失时仍可关联领取确认。关联后若预创建记录丢失，重新打开任务仍会显示已交付。
+
+- 保存完整回读结果时，重新核对任务、账户、目录、预创建会话、各个必传分片和合并对象。普通上传和未知合并的只读核查均使用这条路径。目录编号不能作为文件编号。新回读记录在私有数据库内保存预创建会话摘要 `session_sha256`，覆盖完整分片清单和服务端要求上传的片号。交付清单不含会话或该摘要。
+- `task_cleanup`、`task_handoff` 和 `task_delivery` 在任务锁内再次核对这些记录。仅要求必传片有上传回执。清理本地载荷前，重新读取文件并核对长度、MD5、SHA-256 和所有分片的 MD5，包括网盘已跳过的分片。旧版没有会话摘要时仍核对留存的记录。若旧载荷已经清理，无法由整文件摘要恢复各个跳过分片的原始摘要。
+- 出现 `handoff_upload_mismatch`、`handoff_verification_mismatch` 或 `task_verification_mismatch` 时保留数据库和本地文件。核对原任务与备份，禁止补造分片回执或修改对象编号。状态查询会复核最新一条已确认领取记录的摘要、人工观察和原任务，冲突时显示 `manual_review` 和 `delivered=false`，不改写历史记录。旧版仅持久化规范化 JSON，若当年导入的原文件有额外排版且摘要无法重现，需保留原文件供人工核对。
+- 这些检查验证本地记录之间的一致性，不能证明远端对象至今仍在，也不能防止所有本地记录同时被改写。领取依据仍是人工观察。
+
+以下命令仅使用临时任务、合成记录和模拟接口。1024 片边界用合成元数据检查，真正读写本地载荷的双片测试包含一个单字节尾片。
+
+```sh
+env -i PATH=/usr/bin:/bin /usr/bin/python3 -ISB tests/support/run_workflow_isolated.py test_task_cleanup test_task_handoff test_delivery test_task_delivery
+```
 
 ## 7. 一次分享、本人领取与回填
 
@@ -155,7 +178,8 @@ ft_run task_delivery --tasks-dir "$ft_tasks" "$ft_job" \
 | readback_only | 原上传参数加 `--readback-only`，必须有合并确认回执且拒绝写请求 |
 | inspect_commit_proof | 唯一未知commit，原参数加 `--inspect-commit-proof` 和精确定位文件；不重复合并 |
 | review_one_time_part_retry | 仅提示人工审议：唯一未知非最终片且尚无尝试记录；明确允许后才能使用 `--retry-unknown-part-once`，失败耗用次数不重置 |
-| manual_review | 目录/预上传未知、多个未知、最终片未知、已耗用有限重试或人工阶段；不自动改错误码/清unknown |
+| recover_part_receipt | 唯一未知的非最终片已有确认的重试回执。按[本机补记说明](mvp-task-upload.md#已确认重试回执的本机补记)复核并运行 `task recover-part-receipt`，不会重传或重置尝试次数 |
+| manual_review | 目录/预上传未知、多个未知、最终片未知、已耗用有限重试且无可补记回执，或人工阶段；不自动改错误码/清unknown |
 | synthetic_only | 合成记录不能交付或晋升真实核验 |
 | export_or_check_handoff | 所有文件阶段为真实核验/清理且绑定官方后端；使用 `task_handoff --output` 的原有入口核查/导出，导出器仍独立检查全部核验收据。任务不存导出事件，因此不能推断已交接、已分享 |
 | await_recipient / review_recipient_failure | 已关联pending/failed观察，等待领取或人工调查；不自动重新分享。经私有 `delivery record` 追加观察，再用 `task_delivery --receipt --receipt-sha256` 关联原任务 |

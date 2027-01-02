@@ -42,6 +42,12 @@ class InspectionTests(unittest.TestCase):
         self.assertEqual(self.task.view()['unknown_operations'],0)
         self.assertEqual(self.task.view()['files'][0]['phase'],'test_cloud_verified')
         self.assertEqual(self.run_upload()['status'],'no_pending_upload');self.assertEqual(self.count('commit'),1)
+        from fast_transfer.workflow import digest
+        with self.task.locked() as db:
+            session = json.loads(db.execute(
+                "SELECT receipt FROM operations WHERE operation='precreate'").fetchone()[0])
+            verified = json.loads(db.execute("SELECT receipt FROM verifications").fetchone()[0])
+            self.assertEqual(verified["session_sha256"], digest(session))
 
     def test_corrupt_object_remains_unknown_and_can_be_reinspected(self):
         self.cloud.corrupt_readback=True
@@ -57,7 +63,7 @@ class InspectionTests(unittest.TestCase):
         self.assertEqual(self.factory_calls,calls)
 
     def test_wrong_object_id_or_metadata_never_resolves(self):
-        self.proof['fs_id']=next(fid for fid,row in self.cloud.rows.items() if row['isdir']);self.save()
+        self.cloud.rows[self.proof['fs_id']]['isdir'] = 1
         with self.assertRaises(StageFailure):self.inspect()
         self.assertEqual(self.task.view()['unknown_operations'],1)
 
@@ -84,3 +90,36 @@ class InspectionTests(unittest.TestCase):
         calls=self.factory_calls
         with self.assertRaisesRegex(InputProblem,'commit_only'):self.inspect()
         self.assertEqual(self.factory_calls,calls)
+
+    def test_unknown_commit_needs_identity_and_content_but_no_write_quota(self):
+        exchange = fixture.MemoryAPI.exchange
+        calls = []
+
+        def read_only(client, request):
+            self.assertEqual(request.method, 'GET')
+            self.assertFalse(request.url.endswith('/api/quota'))
+            calls.append(request.params.get('method', request.purpose))
+            return exchange(client, request)
+
+        with unittest.mock.patch.object(fixture.MemoryAPI, 'exchange', read_only):
+            result = self.inspect()
+        self.assertFalse(result['remote_mutations'])
+        self.assertEqual(calls, ['uinfo', 'filemetas', 'filemetas', 'readback'])
+
+    def test_missing_part_receipt_keeps_commit_unknown_before_any_lookup(self):
+        with self.task.locked() as db, db:
+            db.execute("DELETE FROM operations WHERE operation='part'")
+        before = self.factory_calls
+        with self.assertRaisesRegex(StageFailure, 'task_upload_state_invalid'):
+            self.inspect()
+        self.assertEqual(self.factory_calls, before)
+        self.assertEqual(self.task.view()['unknown_operations'], 1)
+
+    def test_directory_id_cannot_resolve_an_unknown_commit(self):
+        calls = self.factory_calls
+        self.proof["fs_id"] = self.cloud.by_path[self.proof["path"].rsplit("/", 1)[0]]
+        self.save()
+        with self.assertRaisesRegex(InputProblem, "task_upload_state_invalid"):
+            self.inspect()
+        self.assertEqual(calls, self.factory_calls)
+        self.assertEqual(self.task.view()["unknown_operations"], 1)

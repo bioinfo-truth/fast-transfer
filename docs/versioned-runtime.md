@@ -10,7 +10,39 @@
 
 2026-11-11。已将`2d83444a65fa35a23c9d789d9e799eb5c9914a48`的运行代码安装到VPS独立版本目录。没有覆盖历史实验、原样例、授权文件或原生客户端；没有切换常驻服务。以下是安装与无凭据检查证据，不是新文件真实上传验收。
 
-## 运行包
+## M1 候选版本的本机重建
+
+在包含演练基线的完整检出中，按[中转发布说明](relay-operations.md)准备已核准的固定版本 SDK 编码器。用同一 SDK 提交 `472e4a1b111eac1d6307e38802f8fe7adf7e8c21` 的原始 LICENSE 执行下列命令。构建过程中不下载依赖，不安装服务。
+
+```sh
+set -eu
+out="$(mktemp -d)/artifacts"
+python3 -ISB scripts/check-m1-release.py --full --task-sdk-license "$SDK_LICENSE" "$out"
+(cd "$out" && sha256sum --check SHA256SUMS)
+```
+
+默认中转包与操作员包仍然独立。提供 `--task-sdk-license` 才增加第三个 Task 运行包，包含百度上传和回读组件。构建器将 gzip 头中的时间固定为零。使用同一提交、同一解释器及压缩库、相同的编码器和许可证重建时，可对比两次的 `SHA256SUMS`。校验值只用于核对构建结果，不能代替签名或信任来源。
+
+发布检查核对编码器和许可证摘要、归档成员、权限、版本、运行模块与清单。随后在独立临时目录用包内运行模块和编码器重复执行上传、回读、重试、进程中断、[本地清理与交付回执核对](operator-runbook.md#清理和交付前复核上传回执)测试。测试脚本与公开样例从干净检出复制，网络由内核限制。报告中的 `task.network_denied` 是重复执行的用例数，不能与首次禁网回归相加。已合并文件的恢复条件见[操作手册](operator-runbook.md#合并后只读恢复)。
+
+### 可选的 4 GiB 分片恢复演练
+
+在 Linux 上准备固定编码器和同一提交的 SDK 许可证。为临时文件选择有至少 15 GiB 空闲空间的磁盘目录。使用已检出的提交，测试不需要账号或凭据。
+
+```sh
+set -eu
+umask 077
+mkdir -p scratch
+export TMPDIR="$(cd scratch && pwd -P)"
+out="$(mktemp -d)/artifacts"
+python3 -ISB scripts/check-m1-release.py --full --task-study --task-sdk-license "$SDK_LICENSE" "$out"
+(cd "$out" && sha256sum --check SHA256SUMS)
+python3 -ISB -c 'import json,sys; print(json.load(open(sys.argv[1]))["task"]["boundary_study"])' "$out/verification.json"
+```
+
+只有显式传入 `--task-study` 才会运行。发布检查先解包并验证 Task 代码和编码器，再启动继承内核禁网限制的测试进程。临时目录含两份独立的 4 GiB 合成载荷，分别模拟客户端文件和服务端收件。演练从进程退出前保存的 1023 条分片确认记录恢复，检查末片、合并、损坏回读和只读复验。结果单列在 `task.boundary_study`，不计入 `task.network_denied`。详见[分片与磁盘验证说明](validation/m1-storage-integrity.md#4-gib-实字节分片与进程退出)。
+
+## 早期运行包记录
 
 `scripts/build-mvp-release.py`只从干净的已跟踪工作树打包运行模块、公开候选manifest、guard、已构建helper和SDK许可证，不复制工作目录、实验文件、认证配置或Go缓存。helper必须事先按固定SDK集成构建/检查；打包器本身不证明任意传入二进制来源，也不联网安装依赖。
 

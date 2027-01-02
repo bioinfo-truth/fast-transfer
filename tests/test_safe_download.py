@@ -29,6 +29,57 @@ class Response(io.BytesIO):
 
 
 class SafeHTTPTests(unittest.TestCase):
+    def test_resume_pins_range_and_version_across_redirects(self):
+        connections = [MagicMock(), MagicMock()]
+        connections[0].getresponse.return_value = Response(status=302, headers={'Location': '/next'})
+        connections[1].getresponse.return_value = Response(b'data', status=206)
+        with patch.object(net, 'public_addresses', return_value=['8.8.8.8']), \
+                patch.object(net, 'PinnedHTTPSConnection', side_effect=connections):
+            response, connection, hops = net.open_public(
+                'https://example.org/file', time.monotonic()+10, byte_range=(4, 7), if_match='"v"')
+            self.assertEqual(hops, 1)
+            for c in connections:
+                headers = c.request.call_args.kwargs['headers']
+                self.assertEqual(headers['Range'], 'bytes=4-7')
+                self.assertEqual(headers['If-Match'], '"v"')
+                self.assertEqual(headers['Accept-Encoding'], 'identity')
+            response.close()
+            connection.close()
+
+    def test_resume_refuses_ignored_range_and_changed_version(self):
+        for status, error in ((200, 'source_http_status'), (412, 'source_changed'),
+                              (403, 'source_access_denied')):
+            c = MagicMock()
+            response = Response(status=status)
+            c.getresponse.return_value = response
+            with patch.object(net, 'public_addresses', return_value=['8.8.8.8']), \
+                    patch.object(net, 'PinnedHTTPSConnection', return_value=c):
+                with self.assertRaisesRegex(InputProblem, error):
+                    net.open_public('https://example.org/file', time.monotonic()+10,
+                                    byte_range=(4, 7), if_match='"v"')
+                self.assertTrue(response.closed)
+                c.close.assert_called_once()
+
+    def test_retry_after_is_bounded_and_does_not_disclose_raw_headers(self):
+        for raw, delay in [(None, 0), ('0', 0), ('86400', 86400), ('86401', None),
+                           ('-1', None), ('1, 2', None), ('9'*200, None),
+                           ('Thu, 01 Jan 1970 00:00:00 GMT', 0),
+                           ('Thu, 01 Jan 1970 00:00:00 GMT, 10', None), ('SECRET', None)]:
+            with self.subTest(raw=raw):
+                response = Response(status=503, headers={'Retry-After': raw} if raw else {})
+                err = net.SourceHTTPStatus(response)
+                self.assertEqual(err.code, 'source_http_status')
+                self.assertEqual(err.retry_after, delay)
+                self.assertNotIn('SECRET', repr(vars(err)))
+
+    def test_invalid_range_or_version_rejected_before_dns(self):
+        with patch.object(net, 'public_addresses', side_effect=AssertionError('DNS')):
+            for bounds, tag in [((True, 4), None), ((4, 3), None), ((0, 1), 'bad\r\nheader'),
+                                ((0, 1), 'W/"weak"'), (None, '"v"'), ((0, 1), '*')]:
+                with self.assertRaises(InputProblem):
+                    net.open_public('https://example.org/file', time.monotonic()+10,
+                                    byte_range=bounds, if_match=tag)
+
     def test_mixed_private_public_dns_is_rejected_before_connection(self):
         rows = [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (ip, 443))
                 for ip in ('8.8.8.8', '127.0.0.1')]

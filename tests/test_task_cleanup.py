@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 from fast_transfer.intake import InputProblem
+from support.task_verification import seed_verification
 from fast_transfer.task import Task, encoded
 from fast_transfer.task_cleanup import cleanup_file
 from fast_transfer.task_handoff import export_handoff
@@ -27,13 +28,8 @@ class CleanupTests(unittest.TestCase):
         self.other=self.task.file_root(0)/'keep-receipt';self.other.write_bytes(b'keep')
         receipt={'path':'/apps/Xtransfer/mvp-validation/'+self.task.job_id+'/'+entry['name'],
                  'fs_id':123,'bytes':entry['size'],'md5':entry['md5'],'sha256':entry['sha256']}
-        with self.task.locked() as db:
-            db.executescript('CREATE TABLE upload_context(id INTEGER PRIMARY KEY,kind TEXT,account_sha256 TEXT);'
-                             'CREATE TABLE verifications(idx INTEGER PRIMARY KEY,kind TEXT,receipt TEXT,completed INTEGER);')
-            with db:
-                db.execute('INSERT INTO upload_context VALUES(1,?,?)',('official-api','a'*64))
-                db.execute('INSERT INTO verifications VALUES(0,?,?,1)',('official-api',encoded(receipt)))
-                db.execute("UPDATE files SET phase='cloud_verified',source_receipt=?",(encoded({k:receipt[k] for k in ('bytes','md5','sha256')}),))
+        seed_verification(self.task, receipt, 'a'*64)
+
 
     def test_cleanup_retains_records_and_handoff_then_idempotent(self):
         result=cleanup_file(self.task,0)
@@ -75,7 +71,7 @@ class CleanupTests(unittest.TestCase):
         with self.task.locked() as db:
             with db:
                 db.execute("UPDATE files SET phase='cloud_verified'")
-                db.execute("INSERT INTO operations VALUES(0,'commit',-1,?,'unknown',NULL,1)",('a'*64,))
+                db.execute("UPDATE operations SET outcome='unknown',receipt=NULL WHERE operation='commit'")
         with self.assertRaises(InputProblem):cleanup_file(self.task,0)
         self.assertTrue(self.path.exists())
 
@@ -123,3 +119,42 @@ class CleanupTests(unittest.TestCase):
                 try:os.kill(child,signal.SIGKILL)
                 except ProcessLookupError:pass
                 os.waitpid(child,0)
+
+    def test_commit_object_mismatch_never_removes_local_payload(self):
+        with self.task.locked() as db:
+            value = json.loads(db.execute("SELECT receipt FROM verifications").fetchone()[0])
+            with db:
+                db.execute("UPDATE verifications SET receipt=?", (encoded(dict(value, fs_id=777)),))
+        with self.assertRaises(InputProblem):
+            cleanup_file(self.task, 0)
+        self.assertEqual(self.path.read_bytes(), self.data)
+
+    def test_skipped_block_rechecked_even_for_old_readbacks(self):
+        step = 4 * 1024**2
+        data = b"x" * step + b"!"
+        with self.task.locked() as db:
+            manifest, _, _ = self.task.context(db)
+        entry = manifest["files"][0]
+        entry.update(size=len(data), md5=hashlib.md5(data).hexdigest(),
+                     sha256=hashlib.sha256(data).hexdigest())
+        task = Task.create(self.root, manifest)
+        task.file_root(0).mkdir(mode=0o700)
+        path = task.source_path(0, entry)
+        path.write_bytes(data)
+        receipt = dict(path=f"/apps/Xtransfer/mvp-validation/{task.job_id}/{entry['name']}",
+                       fs_id=123, bytes=len(data), md5=entry["md5"], sha256=entry["sha256"])
+        blocks = [hashlib.md5(chunk).hexdigest() for chunk in (data[:step], data[step:])]
+        seed_verification(task, receipt, "a"*64, blocks=blocks, required=[1])
+        with task.locked() as db, db:
+            session = db.execute("SELECT receipt FROM operations WHERE operation='precreate'").fetchone()[0]
+            changed = json.loads(session)
+            changed["hashes"][0] = "0" * 32
+            db.execute("UPDATE operations SET receipt=? WHERE operation='precreate'", (encoded(changed),))
+        with self.assertRaisesRegex(InputProblem, "cleanup_source_changed"):
+            cleanup_file(task, 0)
+        self.assertEqual(path.read_bytes(), data)
+        with task.locked() as db, db:
+            db.execute("UPDATE operations SET receipt=? WHERE operation='precreate'", (session,))
+        self.assertEqual(cleanup_file(task, 0)["status"], "cleaned")
+        self.assertFalse(path.exists())
+        self.assertTrue(self.path.exists())

@@ -6,7 +6,6 @@ backend. A manifest or a saved receipt is never an authentication grant.
 import argparse
 import contextlib
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -51,6 +50,29 @@ def private_file(path):
         fail('task_private_file_required')
 
 
+def valid_upload_session(receipt, count):
+    """Recheck persisted precreate data before using a saved upload ID."""
+    if type(receipt) is not dict or set(receipt) != {
+        'uploadid', 'required', 'path', 'size', 'hashes', 'host', 'directory_id'
+    }:
+        return False
+    required = receipt['required']
+    return (
+        type(receipt['size']) is int and receipt['size'] > 0
+        and type(receipt['uploadid']) is str
+        and re.fullmatch('[A-Za-z0-9._=-]{1,512}', receipt['uploadid'])
+        and type(required) is list and len(required) <= count
+        and all(type(i) is int and 0 <= i < count for i in required)
+        and len(set(required)) == len(required)
+        and (count != 1 or required == [0])
+        and type(receipt['hashes']) is list and len(receipt['hashes']) == count
+        and all(type(h) is str and re.fullmatch('[0-9a-f]{32}', h) for h in receipt['hashes'])
+        and type(receipt['host']) is str
+        and re.fullmatch('[a-z0-9-]+(?:[.][a-z0-9-]+)*[.](?:baidu[.]com|baidupcs[.]com)', receipt['host'])
+        and type(receipt['directory_id']) is int and 0 < receipt['directory_id'] < 2**63
+    )
+
+
 def encoded(value, limit=MAX_JSON):
     raw = json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False)
     if len(raw.encode()) > limit:
@@ -73,6 +95,23 @@ def read_json(raw):
                           parse_constant=lambda _: fail('task_record_invalid'))
     except (ValueError, TypeError):
         fail('task_record_invalid')
+
+
+def _has_retry_receipt(attempt, part, part_bytes):
+    """Cheap advisory check only. Actual recovery revalidates the session and source."""
+    if attempt['outcome'] != 'confirmed':
+        return False
+    try:
+        intent = read_json(attempt['intent'])
+        receipt = read_json(attempt['receipt'])
+    except (InputProblem, RecursionError):
+        return False
+    return (type(intent) is dict and type(intent.get('retry_binding_sha256')) is str
+            and re.fullmatch('[0-9a-f]{64}', intent['retry_binding_sha256'])
+            and type(receipt) is dict and set(receipt) == {'part', 'bytes', 'md5'}
+            and type(receipt['part']) is int and receipt['part'] == part
+            and type(receipt['bytes']) is int and receipt['bytes'] == part_bytes
+            and type(receipt['md5']) is str and re.fullmatch('[0-9a-f]{32}', receipt['md5']))
 
 
 class Task:
@@ -166,6 +205,25 @@ class Task:
             os.close(lock)
 
     @contextlib.contextmanager
+    def worker(self):
+        """Serialize disk-consuming stages for jobs in one private tasks directory."""
+        # The normal per-job lock still protects receipts and permits status
+        # queries on other jobs. A directory flock leaves no stale lock file.
+        with self.locked() as db:
+            parent = private_directory(self.root.parent)
+            slot = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                try:
+                    fcntl.flock(slot, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise InputProblem('task_worker_busy', 'busy') from None
+                if not os.path.samestat(os.fstat(slot), parent.stat()):
+                    fail('space_directory_changed')
+                yield db
+            finally:
+                os.close(slot)
+
+    @contextlib.contextmanager
     def _using_db(self, db=None):
         """Internal worker reuse while its outer task lock remains held."""
         if db is not None:
@@ -221,12 +279,16 @@ class Task:
                 elif op['operation'] == 'part':
                     manifest, _, _ = self.context(db)
                     count = (manifest['files'][op['idx']]['size']+settings['part_bytes']-1)//settings['part_bytes']
-                    attempted = False
+                    attempt = None
                     if db.execute("SELECT 1 FROM sqlite_master WHERE name='part_retry_attempts' AND type='table'").fetchone():
-                        attempted = db.execute('SELECT 1 FROM part_retry_attempts WHERE idx=? AND part=?',
-                                               (op['idx'],op['part'])).fetchone() is not None
-                    if op['part'] < count-1 and not attempted:
-                        result['action'] = 'review_one_time_part_retry'
+                        attempt = db.execute('SELECT * FROM part_retry_attempts WHERE idx=? AND part=?',
+                                             (op['idx'],op['part'])).fetchone()
+                    if op['part'] < count-1:
+                        if attempt is None:
+                            result['action'] = 'review_one_time_part_retry'
+                        elif (rows[op['idx']]['phase'] == 'uploading'
+                              and _has_retry_receipt(attempt, op['part'], settings['part_bytes'])):
+                            result['action'] = 'recover_part_receipt'
             return result
         if delivered:
             result['action'] = 'delivery_recorded'; return result
@@ -255,24 +317,47 @@ class Task:
             manifest, settings, rows = self.context(db)
             unknown = db.execute("SELECT COUNT(*) FROM operations WHERE outcome='unknown'").fetchone()[0]
             backend = None
-            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='upload_context'").fetchone():
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if 'upload_context' in tables:
                 row = db.execute('SELECT kind FROM upload_context WHERE id=1').fetchone()
                 if row is not None:
                     if row['kind'] not in ('official-api','test-fixture'):fail('task_record_invalid')
                     backend = row['kind']
             delivered = False
-            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='deliveries'").fetchone():
-                delivered = db.execute("SELECT 1 FROM deliveries WHERE status='confirmed'").fetchone() is not None
+            delivery_conflict = False
+            invalid = set()
+            if 'deliveries' in tables:
+                from .task_delivery import confirmed_delivery
+                try:
+                    delivered = confirmed_delivery(self, db)
+                except InputProblem:
+                    delivery_conflict = True
+            if not delivered:
+                for row in rows:
+                    if row['phase'] not in ('cloud_verified', 'cleaned'):
+                        continue
+                    from .task_handoff import verified_receipt
+                    try:
+                        if not {'upload_context', 'verifications'} <= tables:
+                            fail('task_record_invalid')
+                        verified_receipt(self, db, manifest, settings, row)
+                    except InputProblem:
+                        invalid.add(row['idx'])
+            recovery = self._recovery(db, rows, settings, backend, delivered)
+            if invalid or delivery_conflict:
+                recovery.update(action='manual_review', reason='task_verification_mismatch')
             return {'job_id': self.job_id, 'manifest_sha256': digest(manifest),
                     'task_spec_sha256': self.spec_digest(manifest,settings),
                     'files': [{'index': r['idx'], 'name': manifest['files'][r['idx']]['name'],
-                               'size': manifest['files'][r['idx']]['size'], 'phase': r['phase'],
-                               'reason':safe_reason(r['reason']) if r['reason'] is not None else None}
+                               'size': manifest['files'][r['idx']]['size'],
+                               'phase': 'manual_review' if r['idx'] in invalid else r['phase'],
+                               'reason': 'task_verification_mismatch' if r['idx'] in invalid else
+                                         safe_reason(r['reason']) if r['reason'] is not None else None}
                               for r in rows], 'unknown_operations': unknown,
                     'cloud_backend_connected': backend == 'official-api', 'upload_backend': backend, 'delivered': delivered,
                     'delivery_evidence': 'operator-attestation' if delivered else None,
                     'source_admission': settings['source_admission'],
-                    'recovery':self._recovery(db,rows,settings,backend,delivered)}
+                    'recovery':recovery}
 
     def file_root(self, index):
         return self.root/'files'/str(index)
@@ -289,7 +374,7 @@ class Task:
         if type(timeout) not in (int, float) or not 0 < timeout <= 86400:
             fail('task_source_timeout_invalid')
         downloader = downloader or download_verified
-        with self.locked() as db:
+        with self.worker() as db:
             manifest, settings, rows = self.context(db)
             pending = next((r for r in rows if r['phase'] not in ('cloud_verified', 'test_cloud_verified', 'cleaned')), None)
             if pending is None:
@@ -336,7 +421,7 @@ class Task:
 
     def recover_source(self, index):
         """Reuse a complete source after interruption, never repeat network blindly."""
-        with self.locked() as db:
+        with self.worker() as db:
             manifest, settings, _ = self.context(db)
             row = self.file_row(db, index)
             if row['phase'] not in ('downloading', 'source_failed'):
@@ -350,7 +435,7 @@ class Task:
 
     def reset_incomplete_source(self, index):
         """Explicit local restart only; never allowed after a remote intent exists."""
-        with self.locked() as db:
+        with self.worker() as db:
             manifest, _, _ = self.context(db)
             row = self.file_row(db, index)
             if (row['phase'] not in ('downloading','source_failed')
@@ -435,7 +520,7 @@ class Task:
             fail('task_operation_receipt_invalid')
         with self._using_db(_db) as db:
             manifest, settings, _ = self.context(db)
-            row = self.file_row(db, index)
+            self.file_row(db, index)
             entry = manifest['files'][index]
             directory = '/apps/'+settings['app_name']+'/mvp-validation/'+self.job_id
             target = directory+'/'+entry['name']
@@ -454,15 +539,7 @@ class Task:
                     fail('task_operation_receipt_invalid')
             if operation == 'precreate':
                 count = (entry['size']+settings['part_bytes']-1)//settings['part_bytes']
-                if (type(receipt['uploadid']) is not str or not re.fullmatch('[A-Za-z0-9._=-]{1,4096}', receipt['uploadid'])
-                        or type(receipt['required']) is not list
-                        or any(type(i) is not int or not 0 <= i < count for i in receipt['required'])
-                        or len(set(receipt['required'])) != len(receipt['required'])
-                        or type(receipt['hashes']) is not list or len(receipt['hashes']) != count
-                        or any(not md5(h) for h in receipt['hashes'])
-                        or type(receipt['host']) is not str
-                        or not re.fullmatch('[a-z0-9-]+(?:[.][a-z0-9-]+)*[.](?:baidu[.]com|baidupcs[.]com)', receipt['host'])
-                        or not number(receipt['directory_id'])):
+                if not valid_upload_session(receipt, count):
                     fail('task_operation_receipt_invalid')
             raw = encoded(receipt, MAX_RECEIPT)
             with db:
@@ -473,7 +550,7 @@ class Task:
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='Private MVP tasks; source stage only, no cloud calls.')
+    parser = argparse.ArgumentParser(description='Private MVP tasks, source downloads and local recovery. No cloud API calls.')
     parser.add_argument('--tasks-dir', type=Path, required=True)
     sub = parser.add_subparsers(dest='command', required=True)
     create = sub.add_parser('create');create.add_argument('manifest', type=Path)
@@ -485,6 +562,12 @@ def main(argv=None):
             command.add_argument('--timeout', type=float, default=1800)
         if name in ('recover-source','restart-incomplete-source'):
             command.add_argument('--index', type=int, required=True)
+    recover = sub.add_parser('recover-part-receipt', help='Apply one confirmed retry receipt locally without network access.')
+    recover.add_argument('job_id')
+    recover.add_argument('--index', type=int, required=True)
+    recover.add_argument('--part', type=int, required=True)
+    recover.add_argument('--approved-task-sha256', required=True)
+    recover.add_argument('--expected-account-sha256', required=True)
     args = parser.parse_args(argv)
     samples = None
     try:
@@ -499,9 +582,15 @@ def main(argv=None):
                 with ResourceSamples(task.root) as samples:
                     result = task.next_source(timeout=args.timeout)
                 result['resource_samples'] = samples.summary()
+            elif args.command == 'recover-part-receipt':
+                from .task_retry import recover_part_receipt
+                result = recover_part_receipt(task, args.index, args.expected_account_sha256, args.part,
+                                              approved_task_spec_sha256=args.approved_task_sha256)
             elif args.command == 'recover-source':result = task.recover_source(args.index)
             else:result = task.reset_incomplete_source(args.index)
         print(json.dumps(result, sort_keys=True));return 0
+    except StageFailure as exc:
+        print(json.dumps({'status':'manual_review','reason':safe_reason(exc.code)}));return 2
     except InputProblem as exc:
         print(json.dumps({'status':exc.status,'reason':exc.code,
                           'resource_samples':samples.summary() if samples is not None else None}));return 2

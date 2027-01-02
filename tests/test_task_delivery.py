@@ -68,7 +68,7 @@ class TaskDeliveryTests(unittest.TestCase):
         with self.task.locked() as db:
             with db:
                 db.execute("UPDATE files SET phase='cloud_verified'")
-                db.execute("INSERT INTO operations VALUES(0,'commit',-1,?,'unknown',NULL,1)",('a'*64,))
+                db.execute("UPDATE operations SET outcome='unknown',receipt=NULL WHERE operation='commit'")
         with self.assertRaises(InputProblem):self.attach()
 
     def test_source_policy_and_attribution_are_in_private_receipt(self):
@@ -82,3 +82,44 @@ class TaskDeliveryTests(unittest.TestCase):
         doc=json.loads(self.receipt.read_text());doc['human_observation']['recipient']['downloaded']=False
         raw=(encoded(doc)+'\n').encode();self.receipt.write_bytes(raw)
         with self.assertRaises(InputProblem):attach_receipt(self.task,self.receipt,hashlib.sha256(raw).hexdigest())
+
+    def test_missing_commit_cannot_confirm_delivery(self):
+        with self.task.locked() as db:
+            with db:
+                db.execute("DELETE FROM operations WHERE operation='commit'")
+        with self.assertRaises(InputProblem):
+            self.attach()
+        self.assertFalse(self.task.view()["delivered"])
+
+    def test_reopened_delivery_checks_original_upload_evidence(self):
+        self.assertTrue(self.attach()["delivered"])
+        with self.task.locked() as db:
+            with db:
+                db.execute("DELETE FROM operations WHERE operation='precreate'")
+        view = self.task.view()
+        self.assertFalse(view["delivered"])
+        self.assertEqual(view["recovery"]["action"], "manual_review")
+
+    def test_changed_confirmed_document_is_never_reported_as_delivered(self):
+        self.attach()
+        with self.task.locked() as db, db:
+            record = json.loads(db.execute("SELECT receipt FROM deliveries").fetchone()[0])
+            record["human_observation"]["share"]["code"] = "z9q2"
+            db.execute("UPDATE deliveries SET receipt=?", (encoded(record),))
+        view = self.task.view()
+        self.assertFalse(view["delivered"])
+        self.assertEqual(view["recovery"]["reason"], "task_verification_mismatch")
+        self.assertNotIn("z9q2", encoded(view))
+
+    def test_old_canonical_receipt_and_new_formatted_receipt_reopen(self):
+        self.attach()
+        original = json.loads(self.receipt.read_bytes())
+        with self.task.locked() as db, db:
+            db.execute("UPDATE deliveries SET receipt=?", (encoded(original),))
+        self.assertTrue(self.task.view()["delivered"])
+        raw = json.dumps(original, indent=2).encode()
+        self.receipt.write_bytes(raw)
+        self.result["receipt_sha256"] = hashlib.sha256(raw).hexdigest()
+        self.assertTrue(self.attach()["delivered"])
+        self.assertTrue(self.task.view()["delivered"])
+        self.assertEqual(self.attach()["status"], "receipt_already_attached")

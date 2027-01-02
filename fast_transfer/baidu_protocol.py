@@ -130,14 +130,17 @@ class BaiduProtocol:
         finally:
             reply.close()
 
-    def probe(self):
+    def verify_identity(self):
         user = self.request('GET', NAS, {'method': 'uinfo', 'vip_version': 'v2'})
         if type(user.get('uk')) is not int or user['uk'] <= 0:
             fail('protocol_shape_invalid')
         fingerprint = hashlib.sha256(str(user['uk']).encode()).hexdigest()
         if fingerprint != self.account:
             fail('protocol_identity_mismatch')
-        vip = user.get('vip_type')
+        return user.get('vip_type')
+
+    def probe(self):
+        vip = self.verify_identity()
         if type(vip) is not int or vip not in (0, 1, 2):
             fail('protocol_account_limits_unknown')
         quota = self.request('GET', QUOTA, {'checkfree': 1, 'checkexpire': 1})
@@ -146,7 +149,7 @@ class BaiduProtocol:
             fail('protocol_account_limits_unknown')
         # Documentation-derived ceilings, NOT an entitlement/permission probe.
         file_gb, part_mb = ((4, 4), (10, 16), (20, 32))[vip]
-        self.facts = {'account_sha256': fingerprint, 'vip_type': vip,
+        self.facts = {'account_sha256': self.account, 'vip_type': vip,
                       'quota_available': quota['total']-quota['used'],
                       'documented_file_bytes': file_gb*1000**3,
                       'documented_part_bytes': part_mb*1000**2,
@@ -170,18 +173,21 @@ class BaiduProtocol:
             fail('protocol_path_changed')
         self.reserved = True
 
-    def begin_new(self, path, size, hashes):
-        self.write_gate()
-        if type(size) is not int or size <= 0 or not isinstance(hashes, (list, tuple)):
-            fail('protocol_shape_invalid')
+    def check_upload_limits(self, size):
         self.limits.validate(size)
-        if not self.reserved or path != self.target or self.sessions:
-            fail('protocol_not_ready')
         if (size > self.facts['quota_available'] or size > self.facts['documented_file_bytes']):
             fail('protocol_quota_insufficient')
         if (self.limits.part_bytes < 4*1024**2
                 or min(size, self.limits.part_bytes) > self.facts['documented_part_bytes']):
             fail('protocol_account_limits_unknown')
+
+    def begin_new(self, path, size, hashes):
+        self.write_gate()
+        if type(size) is not int or size <= 0 or not isinstance(hashes, (list, tuple)):
+            fail('protocol_shape_invalid')
+        if not self.reserved or path != self.target or self.sessions:
+            fail('protocol_not_ready')
+        self.check_upload_limits(size)
         count = (size+self.limits.part_bytes-1)//self.limits.part_bytes
         if len(hashes) != count or any(not isinstance(h, str) or not re.fullmatch(r'[0-9a-f]{32}', h) for h in hashes):
             fail('protocol_shape_invalid')

@@ -1,0 +1,8 @@
+[Unit]
+Description=Check interrupted fast-transfer windows
+[Timer]
+OnCalendar=hourly
+Persistent=true
+AccuracySec=1min
+[Install]
+WantedBy=timers.target

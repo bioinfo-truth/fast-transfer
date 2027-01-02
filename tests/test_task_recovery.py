@@ -99,12 +99,17 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(self.count('part:0'),2); self.assertEqual(self.count('commit'),0)
 
     def test_handoff_not_assumed_exported_and_pending_is_not_delivery(self):
-        # Synthetic DB projection solely to exercise summary branches; no real-cloud claim.
+        from support.task_verification import seed_verification
+
+        data = self.data['sample.bin']
+        step = 4 * 1024**2
+        blocks = [hashlib.md5(data[i:i+step]).hexdigest() for i in range(0, len(data), step)]
+        receipt = dict(path='/apps/Xtransfer/mvp-validation/'+self.task.job_id+'/sample.bin',
+                       fs_id=123, bytes=len(data), md5=hashlib.md5(data).hexdigest(),
+                       sha256=hashlib.sha256(data).hexdigest())
+        seed_verification(self.task, receipt, 'a'*64, blocks=blocks)
         with self.task.locked() as db:
             with db:
-                db.execute("UPDATE files SET phase='cloud_verified'")
-                db.execute('CREATE TABLE upload_context(id INTEGER PRIMARY KEY,kind TEXT,account_sha256 TEXT)')
-                db.execute("INSERT INTO upload_context VALUES(1,'official-api',?)",('a'*64,))
                 db.execute('CREATE TABLE deliveries(receipt_sha256 TEXT PRIMARY KEY,status TEXT,receipt TEXT,attached INTEGER)')
         self.assertEqual(self.plan()['action'],'export_or_check_handoff')
         for i,(status,action) in enumerate([('pending','await_recipient'),('failed','review_recipient_failure')]):

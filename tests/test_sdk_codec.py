@@ -43,6 +43,29 @@ class SDKCodecTests(unittest.TestCase):
         else:f.update(uploadid='SYNTHETIC_ONLY',is_revision=0)
         return f
 
+    def test_1024_hash_precreate_last_byte_part_and_commit(self):
+        # Synthetic metadata and a one-byte tail avoid materializing 4 GiB.
+        step = 4*1024**2
+        http = FakeHTTP()
+        http.required = [1023]
+        protocol = BaiduProtocol(http, 'Xtransfer', TARGET, ACCOUNT,
+                                 TransferLimits(step, 5*1024**3, 1024),
+                                 diagnostic_rename_policy=True, request_encoder=self.codec)
+        self.addCleanup(protocol.stop)
+        protocol.reserve_new(TARGET.rsplit('/', 1)[0])
+        hashes = ['a'*32]*1023 + [hashlib.md5(b'z').hexdigest()]
+        with self.assertRaisesRegex(StageFailure, 'file_exceeds_transfer_limits'):
+            protocol.begin_new(TARGET, 1024*step+1, hashes+['b'*32])
+        self.assertFalse(any(req.params.get('method') == 'precreate' for req in http.calls))
+        session = protocol.begin_new(TARGET, 1023*step+1, hashes)
+        with self.assertRaisesRegex(StageFailure, 'protocol_part_mismatch'):
+            protocol.put_part(session, 1023, b'zz')
+        protocol.put_part(session, 1023, b'z')
+        protocol.commit_new(session)
+        self.assertEqual([r.params['partseq'] for r in http.calls if r.purpose == 'upload'], ['1023'])
+        self.assertEqual(len(session.hashes), 1024)
+        self.assertTrue(session.committed)
+
     def test_actual_sdk_encodes_all_control_requests(self):
         for operation in ('directory','precreate','commit'):
             method='precreate' if operation=='precreate' else 'create'

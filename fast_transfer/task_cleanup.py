@@ -8,13 +8,13 @@ import time
 
 from .intake import InputProblem
 from .task import Task, encoded, fail, private_directory, read_json
-from .task_handoff import verified_receipt
+from .task_handoff import verified_upload
 from .upload_stage import StageFailure, file_stamp, source_identity
 
 
 def cleanup_file(task, index, *, checkpoint_hook=None):
     if type(index) is not int or index < 0:fail('cleanup_index_invalid')
-    with task.locked() as db:
+    with task.worker() as db:
         manifest,settings,rows=task.context(db)
         row=next((r for r in rows if r['idx']==index),None)
         if row is None or row['phase'] not in ('cloud_verified','cleaned'):
@@ -25,7 +25,7 @@ def cleanup_file(task, index, *, checkpoint_hook=None):
         if not {'upload_context','verifications'}<=tables:fail('cleanup_real_verification_required')
         binding=db.execute('SELECT kind FROM upload_context WHERE id=1').fetchone()
         if binding is None or binding['kind']!='official-api':fail('cleanup_real_verification_required')
-        receipt=verified_receipt(task,db,manifest,settings,row)
+        receipt,blocks=verified_upload(task,db,manifest,settings,row)
         private_directory(task.root/'files');folder=private_directory(task.file_root(index))
         name=manifest['files'][index]['name']
         directory=os.open(folder,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
@@ -49,8 +49,8 @@ def cleanup_file(task, index, *, checkpoint_hook=None):
                         or current.st_uid!=os.geteuid()):fail('cleanup_unsafe_payload')
                 fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=directory)
                 with os.fdopen(fd,'rb') as source:
-                    identity,_,stamp=source_identity(source,lambda:None,settings['part_bytes'],receipt['bytes'])
-                    if any(identity[k]!=receipt[k] for k in ('bytes','md5','sha256')):
+                    identity,local_blocks,stamp=source_identity(source,lambda:None,settings['part_bytes'],receipt['bytes'])
+                    if blocks!=local_blocks or any(identity[k]!=receipt[k] for k in ('bytes','md5','sha256')):
                         fail('cleanup_source_changed')
                     if record is not None and read_json(record['stamp'])!=list(stamp):
                         fail('cleanup_source_changed')
@@ -77,7 +77,8 @@ def main(argv=None):
     a=p.parse_args(argv)
     try:result=cleanup_file(Task(a.tasks_dir,a.job_id),a.index)
     except (InputProblem,StageFailure) as exc:
-        print(json.dumps({'status':'manual_review','reason':exc.code}));return 2
+        status = 'busy' if exc.code == 'task_worker_busy' else 'manual_review'
+        print(json.dumps({'status':status,'reason':exc.code}));return 2
     except Exception:
         print(json.dumps({'status':'manual_review','reason':'cleanup_local_failure'}));return 2
     print(json.dumps(result,sort_keys=True));return 0

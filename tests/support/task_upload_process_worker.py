@@ -14,6 +14,7 @@ from fast_transfer.sdk_codec import SDKRequestEncoder
 from fast_transfer.task import Task
 from fast_transfer.task_upload import TaskProtocol, run_next, PauseSignal
 from fast_transfer.task_inspect import inspect_commit
+from fast_transfer.task_retry import retry_unknown_part
 
 
 def pack(value):
@@ -57,6 +58,8 @@ def main():
     class PersistentAPI(MemoryAPI):
         def exchange(self,req):
             reply=super().exchange(req);save_cloud(cloud,snapshot)
+            if checkpoint in ('unknown-part', 'unknown-retry') and req.purpose == 'upload':
+                pause()
             if checkpoint=='graceful-part' and req.purpose=='upload':
                 print('READY',flush=True)
                 while not requested.requested:signal.pause()
@@ -68,7 +71,14 @@ def main():
         return TaskProtocol(PersistentAPI(cloud),app,target,ACCOUNT,limits,codec,test_mode=True)
     def hook(operation,part):
         if checkpoint==operation+':'+str(part):pause()
-    if checkpoint=='inspect':
+    if checkpoint in ('confirmed-retry', 'unknown-retry'):
+        # Kill after the retry receipt's SQLite commit, before applying it to
+        # the original operation. No checkpoint hook in production is needed.
+        if checkpoint == 'confirmed-retry':
+            task.finish_operation = lambda *args, **kwargs: pause()
+        result = retry_unknown_part(task, factory, ACCOUNT, 0,
+                                    approved_task_spec_sha256=task.view()['task_spec_sha256'])
+    elif checkpoint=='inspect':
         result=inspect_commit(task,factory,ACCOUNT,proof_path,approved_task_spec_sha256=task.view()['task_spec_sha256'])
     else:
         with requested:

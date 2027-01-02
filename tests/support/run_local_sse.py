@@ -32,8 +32,15 @@ with tempfile.TemporaryDirectory(prefix='ft-local-sse-',dir='/tmp') as tmp:
         subprocess.run([openssl,'req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(key),'-out',str(cert),'-days','1','-subj','/CN=synthetic-fixture','-addext','subjectAltName='+san,'-config','/dev/null'],check=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,env=dict(os.environ),close_fds=True)
         context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.minimum_version=ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(cert,key);certs[name]=(str(cert),context)
-    from support.local_sse_server import Server
-    server=Server(certs['good'][1]);port=server.server_port
+    study = sys.argv[1:] == ['--relay-study']
+    relay = study or sys.argv[1:] == ['--relay']
+    if relay:
+        import support.local_relay_https as tests
+        server = tests.SourceServer(certs['wrong'][1])
+    else:
+        from support.local_sse_server import Server
+        server = Server(certs['good'][1])
+    port = server.server_port
     class Ruleset(ctypes.Structure):_fields_=[('fs',ctypes.c_uint64),('net',ctypes.c_uint64)]
     class Port(ctypes.Structure):_fields_=[('rights',ctypes.c_uint64),('port',ctypes.c_uint64)]
     libc=ctypes.CDLL(None,use_errno=True)
@@ -49,6 +56,18 @@ with tempfile.TemporaryDirectory(prefix='ft-local-sse-',dir='/tmp') as tmp:
         if exc.errno!=errno.EACCES:raise SystemExit('TCP_guard_wrong_error')
     else:raise SystemExit('TCP_guard_missing')
     finally:probe.close()
+    if relay:
+        tests.SERVER = server
+        os.environ['SSL_CERT_FILE'] = certs['wrong'][0]  # DNS:fixture.invalid
+        try:
+            if study:
+                from support.relay_window_study import run_study
+                run_study(server, root)
+                raise SystemExit(0)
+            sys.argv = ['unittest', '-v', 'support.local_relay_https']
+            runpy.run_module('unittest', run_name='__main__')
+        finally:
+            server.finish_fixture()
     server_thread=threading.Thread(target=server.serve_forever,kwargs={'poll_interval':.02},daemon=True);server_thread.start()
     import test_mcp_local_http as tests
     tests.FIXTURE_SERVER=server;tests.CERTS=certs

@@ -53,9 +53,9 @@ SAFE_REASONS = frozenset('''
     task_unknown_operation_requires_inspection task_source_not_verified
     task_operation_already_consumed task_operation_receipt_mismatch
     task_operation_receipt_invalid task_operation_invalid task_private_file_required
-    task_private_directory_required task_busy task_record_invalid task_manifest_changed
+    task_private_directory_required task_busy task_worker_busy task_record_invalid task_manifest_changed
     task_readback_commit_required task_retry_scope_invalid task_retry_requires_one_unknown_part
-    task_retry_nonfinal_part_required task_retry_already_attempted adapter_stop_unconfirmed
+    task_retry_nonfinal_part_required task_retry_already_attempted task_retry_receipt_unproven adapter_stop_unconfirmed
 '''.split())
 
 
@@ -96,7 +96,7 @@ class TransferLimits:
     readback_bytes: int = 1024**2
 
     def validate(self, size):
-        for n in (self.part_bytes, self.max_file_bytes, self.max_parts, self.readback_bytes):
+        for n in (size, self.part_bytes, self.max_file_bytes, self.max_parts, self.readback_bytes):
             if type(n) is not int or n <= 0:
                 raise StageFailure('unknown_or_invalid_transfer_limits')
         if self.part_bytes > 32*1024**2 or self.readback_bytes > 1024**2 or self.max_parts > 1024:

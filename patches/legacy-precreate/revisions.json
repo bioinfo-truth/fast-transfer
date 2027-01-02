@@ -1,0 +1,36 @@
+{
+  "base": {
+    "experiments/baidu_oauth_resume.py": "ac3850492f503f0531ac6e64bfd2fe56ca95bcdaf3e20e72ce2a145d94623735",
+    "experiments/r2_order_remote.py": "48533fb2bfaf4a412c3bc3500f7d873d9d2fc973a35e0ce845a19ed3621eb6a0",
+    "fast_transfer/r2_live_backend.py": "ba0032253d6299e05158786be2e2e47adcecbefc980bad884ddaef16b24d13c5",
+    "fast_transfer/r2_order_runner.py": "6b1ca8ca4a245134aa257473092f7d06abdb6ac9bff339bd7946460b7f9923ac",
+    "fast_transfer/r2_service.py": "02af0726eac0b9b1f384d426a521facfad8ec8b47df351bbc0871355d9476c58"
+  },
+  "v1": {
+    "experiments/baidu_oauth_resume.py": "ac3850492f503f0531ac6e64bfd2fe56ca95bcdaf3e20e72ce2a145d94623735",
+    "experiments/r2_order_remote.py": "48533fb2bfaf4a412c3bc3500f7d873d9d2fc973a35e0ce845a19ed3621eb6a0",
+    "fast_transfer/r2_live_backend.py": "2ecf6b1c702fea0f53f7f86b74cb81a4852bdc8b1bd0b997b3f3776c1d3927dd",
+    "fast_transfer/r2_order_runner.py": "d5d27f07688b9ac3584a7ca0e632e0bee63860b2635f0f74217138c066234b27",
+    "fast_transfer/r2_precreate_cleanup.py": "cf8e4f1bc48fe9335481b89cfc0ac5584d23456b9fc030990564888edfc52e86",
+    "fast_transfer/r2_service.py": "93f31471276b27b5cc2ce7b5cb1136ce51e666305996d86c62ad1e4cdd098a41",
+    "tests/test_r2_precreate_cleanup.py": "1092615b87851ceae084fb4e2e17299ff53a74fdaf3c8ee8936dbce294c884c1"
+  },
+  "v2": {
+    "experiments/baidu_oauth_resume.py": "750b23ee30fc84a2dda4cb88db0ac991371ce5285dbd97847f9df6d3603b0356",
+    "experiments/r2_order_remote.py": "4f275950c6716b1015488ed6833178b3f515da1c728f9d0f4185d8a8a7bc8d9e",
+    "fast_transfer/r2_live_backend.py": "03d4550e8f3afedd83e88bdb63673a4f91bbf397cdc1203d2ab9d09f30b1013c",
+    "fast_transfer/r2_order_runner.py": "d5d27f07688b9ac3584a7ca0e632e0bee63860b2635f0f74217138c066234b27",
+    "fast_transfer/r2_precreate_cleanup.py": "2cffbcf1e4b45c8434b42d1e797d011c7765f8eccdff03120e318055cdc3964e",
+    "fast_transfer/r2_service.py": "93f31471276b27b5cc2ce7b5cb1136ce51e666305996d86c62ad1e4cdd098a41",
+    "tests/test_r2_precreate_cleanup.py": "2cad34cbabd14a84fd19f829536d54a0e77b0b2dcf563e837a29fbd662146d46"
+  },
+  "new": {
+    "experiments/baidu_oauth_resume.py": "d8b3a141eebe26e94f3cef5927d2c7e0f13948a3bc424de161668f4f3702f66c",
+    "experiments/r2_order_remote.py": "4f275950c6716b1015488ed6833178b3f515da1c728f9d0f4185d8a8a7bc8d9e",
+    "fast_transfer/r2_live_backend.py": "5339a4dfaf2738cf83bd692e293c84d9cfb89302da615f918b3418cb37ac54c8",
+    "fast_transfer/r2_order_runner.py": "d5d27f07688b9ac3584a7ca0e632e0bee63860b2635f0f74217138c066234b27",
+    "fast_transfer/r2_precreate_cleanup.py": "b861ac73c0392b51b54fb3ce3bd548d34240b46c6ad21a0ffcf82f370cd843a5",
+    "fast_transfer/r2_service.py": "93f31471276b27b5cc2ce7b5cb1136ce51e666305996d86c62ad1e4cdd098a41",
+    "tests/test_r2_precreate_cleanup.py": "0d76b932561d3a5bfe6a78151efdc8717fbf1791f223b3bfb28a5eca6394b4af"
+  }
+}
